@@ -1,0 +1,14 @@
+node_modules
+.vite
+dist
+out
+*.log
+*.tsbuildinfo
+culclaw.ini
+src/main/state.json
+.tmp-tests/
+.opencode
+.agents/*
+.claude/
+.vscode/
+.pnpm-store/*
