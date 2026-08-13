@@ -1,0 +1,59 @@
+{
+  "name": "culclaw",
+  "description": "Desktop AI assistant application.",
+  "author": {
+    "name": "ymx"
+  },
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "main": ".vite/build/main.cjs",
+  "scripts": {
+    "start": "electron-forge start",
+    "package": "electron-forge package",
+    "make": "electron-forge make",
+    "make:zip": "electron-forge make --targets @electron-forge/maker-zip",
+    "make:squirrel": "electron-forge make --targets @electron-forge/maker-squirrel",
+    "lint": "tsc --noEmit",
+    "dev": "electron-forge start"
+  },
+  "dependencies": {
+    "@ant-design/icons": "^6.2.5",
+    "@langchain/core": "^1.2.1",
+    "@langchain/langgraph-checkpoint-sqlite": "^1.0.3",
+    "@langchain/openai": "^1.5.3",
+    "@langchain/tavily": "^1.2.0",
+    "antd": "^6.4.5",
+    "better-sqlite3": "^12.11.1",
+    "deepagents": "^1.10.5",
+    "docx-preview": "^0.4.0",
+    "langchain": "^1.5.2",
+    "lucide-react": "^0.542.0",
+    "openai": "^6.45.0",
+    "pdfjs-dist": "^6.1.200",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "react-markdown": "^10.1.0",
+    "react-router": "7.18.1",
+    "react-router-dom": "^7.18.1",
+    "remark-gfm": "^4.0.1",
+    "xlsx": "^0.18.5",
+    "zod": "^4.4.3",
+    "zustand": "^5.0.8"
+  },
+  "devDependencies": {
+    "@electron-forge/cli": "^7.8.0",
+    "@electron-forge/maker-squirrel": "^7.8.0",
+    "@electron-forge/maker-zip": "^7.8.0",
+    "@electron-forge/plugin-vite": "^7.8.0",
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^24.3.0",
+    "@types/react": "^19.1.10",
+    "@types/react-dom": "^19.1.7",
+    "@vitejs/plugin-react": "^5.0.2",
+    "electron": "^42.7.0",
+    "sass": "^1.102.0",
+    "typescript": "^5.9.2",
+    "vite": "^7.1.2"
+  }
+}

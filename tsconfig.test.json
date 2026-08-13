@@ -1,0 +1,20 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "outDir": ".tmp-tests",
+    "rootDir": ".",
+    "declaration": false,
+    "sourceMap": false
+  },
+  "include": [
+    "src/main/services/deepagent-executor.test.ts",
+    "src/main/services/agent-runtime-service.test.ts",
+    "src/main/services/docker-sandbox-backend.test.ts",
+    "src/main/services/tool-registry-service.test.ts",
+    "src/main/services/executors/local-command-executor.test.ts",
+    "src/main/state/default-state.test.ts",
+    "src/renderer/stores/task-runtime-view.test.ts",
+    "src/renderer/stores/runtime-message-view.test.ts"
+  ]
+}
