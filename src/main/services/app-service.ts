@@ -48,8 +48,8 @@ function isTerminalRunStatus(status: AgentRun['status']) {
   return terminalRunStatuses.includes(status)
 }
 
-/** 获取系统用户目录下默认工作区根目录路径 (~/CulClaw) */
-function getCulClawRootDir(): string {
+/** 获取系统用户目录下默认工作区根目录路径 (~/STclaw) */
+function getSTclawRootDir(): string {
   return join(os.homedir(), WORKSPACE_DIR_NAME)
 }
 
@@ -131,7 +131,7 @@ function taskPermissionToWorkspaceAccess(permissionMode: Task['permissionMode'])
  * 1. 负责整合持久化仓储 (`AppStateRepository`) 与内存缓存数据 (`AppState`)。
  * 2. 负责 Task、Workspace、Message、Draft、Expert、AgentRun、AgentEvent、HumanApproval 领域的 CRUD。
  * 3. 负责向应用事件总线 (`AppEventBus`) 实时广播增量 Patch 与快照补丁，维持渲染进程 UI 状态同步。
- * 4. 负责镜像是将模型与 MCP 配置导出同步至本地隐藏配置文件 (`~/.anybuddy/models.json` / `mcp.json`)。
+ * 4. 负责镜像是将模型与 MCP 配置导出同步至本地隐藏配置文件 (`~/.stclaw/models.json` / `mcp.json`)。
  */
 export class AppService {
   /** 模型配置解析服务（用于根据模式和 API Key 实例化 ChatOpenAI 进行意图分析与生成标题） */
@@ -152,7 +152,7 @@ export class AppService {
   ) { }
 
   /**
-   * 初始化应用服务：从数据库加载状态、初始化默认专家、从本地配置文件水合模型/MCP配置、同步扫描 culclaw 工作区目录，并清理上次未正常关机残留卡住的活跃运行。
+   * 初始化应用服务：从数据库加载状态、初始化默认专家、从本地配置文件水合模型/MCP配置、同步扫描 STclaw 工作区目录，并清理上次未正常关机残留卡住的活跃运行。
    */
   async init() {
     this.state = await this.repository.load(createDefaultState())
@@ -161,7 +161,7 @@ export class AppService {
     await this.ensureDefaultExperts()
     await this.ensureDefaultExpertTeams()
     await this.hydrateConfigStateFromFiles()
-    await this.syncCulClawWorkspaces()
+    await this.syncSTclawWorkspaces()
 
     if (workspaceNamesChanged) {
       await this.persist()
@@ -190,7 +190,7 @@ export class AppService {
   }
 
   /**
-   * 自动恢复并更新应用内置技能包至 ~/.culclaw/skills
+   * 自动恢复并更新应用内置技能包至 ~/.stclaw/skills
    */
   private async ensureDefaultSkills() {
     const userSkillsRoot = join(os.homedir(), CONFIG_DIR_NAME, 'skills')
@@ -227,21 +227,21 @@ export class AppService {
   }
 
   /**
-   * 自动扫描并水合用户目录 CulClaw 文件夹下的已存在工作区子目录
+   * 自动扫描并水合用户目录 STclaw 文件夹下的已存在工作区子目录
    */
-  private async syncCulClawWorkspaces() {
+  private async syncSTclawWorkspaces() {
     if (!this.state) return
-    const culclawRootDir = getCulClawRootDir()
-    if (!existsSync(culclawRootDir)) return
+    const stclawRootDir = getSTclawRootDir()
+    if (!existsSync(stclawRootDir)) return
 
     try {
-      const entries = readdirSync(culclawRootDir, { withFileTypes: true })
+      const entries = readdirSync(stclawRootDir, { withFileTypes: true })
       const existingPaths = new Set(this.state.workspaces.map(w => w.path))
       let hasNew = false
 
       for (const entry of entries) {
         if (entry.isDirectory()) {
-          const workspacePath = join(culclawRootDir, entry.name)
+          const workspacePath = join(stclawRootDir, entry.name)
           if (!existingPaths.has(workspacePath)) {
             const now = nowIso()
             const newWorkspace: Workspace = {
@@ -265,7 +265,7 @@ export class AppService {
         await this.persist()
       }
     } catch (error) {
-      console.warn('[AppService] 扫描 AnyBuddy 工作区目录失败:', error)
+      console.warn('[AppService] 扫描 STclaw 工作区目录失败:', error)
     }
   }
 
@@ -425,17 +425,17 @@ export class AppService {
     return fn(this.snapshot)
   }
 
-  /** 获取全局本地配置目录路径 (`~/.culclaw`) */
+  /** 获取全局本地配置目录路径 (`~/.stclaw`) */
   private getConfigDir() {
     return join(os.homedir(), CONFIG_DIR_NAME)
   }
 
-  /** 获取模型配置文件路径 (`~/.anybuddy/models.json`) */
+  /** 获取模型配置文件路径 (`~/.stclaw/models.json`) */
   private getModelsConfigFile() {
     return join(this.getConfigDir(), 'models.json')
   }
 
-  /** 获取 MCP 配置文件路径 (`~/.anybuddy/mcp.json`) */
+  /** 获取 MCP 配置文件路径 (`~/.stclaw/mcp.json`) */
   private getMcpConfigFile() {
     return join(this.getConfigDir(), 'mcp.json')
   }
@@ -458,7 +458,7 @@ export class AppService {
     }
   }
 
-  /** 将内存中的模型与 MCP 配置同步镜像写入本地隐藏文件 (`~/.anybuddy/`) */
+  /** 将内存中的模型与 MCP 配置同步镜像写入本地隐藏文件 (`~/.stclaw/`) */
   private async syncConfigFilesFromState() {
     this.snapshot.modelConfigs = sanitizeModelConfigs(this.snapshot.modelConfigs)
     await this.ensureConfigDir()
@@ -644,7 +644,7 @@ export class AppService {
 
   /**
    * 创建新任务，同时绑定主工作区和可选的附加工作区。
-   * 若未指定工作区，则自动在用户目录 AnyBuddy 文件夹下创建 "年-月-日 时-分秒" 格式的工作区并绑定。
+   * 若未指定工作区，则自动在用户目录 STclaw 文件夹下创建 "年-月-日 时-分秒" 格式的工作区并绑定。
    */
   async createTask(input: CreateTaskInput): Promise<Task> {
     const task = await this.mutate(state => {
@@ -653,13 +653,13 @@ export class AppService {
 
       let primaryWorkspaceId = input.workspaceId?.trim() ? input.workspaceId : undefined
 
-      // 若未指定工作区，自动在用户目录 CulClaw 文件夹下创建新工作区（格式：年-月-日 时-分秒）
+      // 若未指定工作区，自动在用户目录 STclaw 文件夹下创建新工作区（格式：年-月-日 时-分秒）
       if (!primaryWorkspaceId) {
         const date = new Date()
         const pad = (n: number) => String(n).padStart(2, '0')
         const folderName = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}-${pad(date.getMinutes())}-${pad(date.getSeconds())}`
-        const culclawRootDir = getCulClawRootDir()
-        const workspacePath = join(culclawRootDir, folderName)
+        const stclawRootDir = getSTclawRootDir()
+        const workspacePath = join(stclawRootDir, folderName)
 
         if (!existsSync(workspacePath)) {
           mkdirSync(workspacePath, { recursive: true })
@@ -2206,7 +2206,7 @@ ${initialPrompt.slice(0, 1000)}
     return JSON.stringify(sanitizeModelConfigs(this.snapshot.modelConfigs), null, 2)
   }
 
-  /** 写入并覆盖模型配置 JSON，同时更新内存与 `~/.anybuddy/models.json` */
+  /** 写入并覆盖模型配置 JSON，同时更新内存与 `~/.stclaw/models.json` */
   async writeModelsConfig(content: string): Promise<void> {
     const parsed = JSON.parse(content) as ModelConfig[]
     if (!Array.isArray(parsed)) {
@@ -2230,7 +2230,7 @@ ${initialPrompt.slice(0, 1000)}
     }
   }
 
-  /** 保存 MCP 服务配置文本，并同步至 `~/.anybuddy/mcp.json` */
+  /** 保存 MCP 服务配置文本，并同步至 `~/.stclaw/mcp.json` */
   async writeMcpConfig(content: string): Promise<void> {
     JSON.parse(content)
     await this.mutate(state => {
@@ -2239,7 +2239,7 @@ ${initialPrompt.slice(0, 1000)}
     await this.syncConfigFilesFromState()
   }
 
-  /** 从磁盘文件 `~/.anybuddy/mcp.json` 读取 MCP 配置内容 */
+  /** 从磁盘文件 `~/.stclaw/mcp.json` 读取 MCP 配置内容 */
   private async readMcpConfigFromFile(): Promise<string> {
     const file = this.getMcpConfigFile()
     try {

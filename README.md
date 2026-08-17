@@ -1,4 +1,4 @@
-# AnyBuddy
+# STclaw
 
 一个本地优先的 AI Agent 工作台。它通过任务、工作区、专家预设和运行时事件，将复杂工作拆解为可追踪、可恢复、可协作的 Agent 工作流。
 
@@ -6,7 +6,7 @@
 
 许多 AI 编程或办公助手仍停留在一次性聊天界面：上下文难以管理、任务状态难以追踪、工具调用不透明、长任务中断后难以恢复，也难以将不同专家能力组织进同一条工作流。
 
-AnyBuddy 将 Agent 从聊天窗口带入本地工作台。每个任务都可以携带工作区上下文、模型设置、技能、连接器、运行时事件、审批状态和历史记录。你可以创建和继续任务、调用专家、查看运行时事件，并逐步将 Agent 工作流沉淀为可维护的本地系统。
+STclaw 将 Agent 从聊天窗口带入本地工作台。每个任务都可以携带工作区上下文、模型设置、技能、连接器、运行时事件、审批状态和历史记录。你可以创建和继续任务、调用专家、查看运行时事件，并逐步将 Agent 工作流沉淀为可维护的本地系统。
 
 ## 项目亮点
 
@@ -17,12 +17,12 @@ AnyBuddy 将 Agent 从聊天窗口带入本地工作台。每个任务都可以�
 - 可见的运行时事件：在界面中展示工具调用、审批、子 Agent 状态和执行进度。
 - 工作模式与权限分离：`ask`、`plan`、`craft` 决定 Agent 如何工作；`read_write`、`full_access` 决定 Agent 可以做什么。
 - 安全的命令审批：在 `read_write` 模式下，执行本地命令前会请求确认；审批通过后会在原运行流中恢复，不会从头重新执行工具链。
-- 全局技能目录：技能统一从 `~/.anybuddy/skills/<skillId>/SKILL.md` 加载，并在运行时镜像到当前工作区缓存。
+- 全局技能目录：技能统一从 `~/.stclaw/skills/<skillId>/SKILL.md` 加载，并在运行时镜像到当前工作区缓存。
 - 可扩展架构：共享 IPC 契约、预加载桥接、主进程服务和工具注册表保持清晰的边界。
 
 ## 工作模式与权限
 
-AnyBuddy 将 Agent 的工作方式与能力边界分开配置，避免将产品意图与安全策略混在一起。
+STclaw 将 Agent 的工作方式与能力边界分开配置，避免将产品意图与安全策略混在一起。
 
 ### 工作模式
 
@@ -37,10 +37,10 @@ AnyBuddy 将 Agent 的工作方式与能力边界分开配置，避免将产品�
 
 ## 截图
 
-> 当前仓库尚未提交真实截图。首个公开版本建议添加 `docs/assets/anybuddy-preview.png` 或 `docs/assets/anybuddy-demo.gif`，以便在 GitHub README 中直观展示产品形态。
+> 当前仓库尚未提交真实截图。首个公开版本建议添加 `docs/assets/stclaw-preview.png` 或 `docs/assets/stclaw-demo.gif`，以便在 GitHub README 中直观展示产品形态。
 
 ```md
-![AnyBuddy 预览图](docs/assets/anybuddy-preview.png)
+![STclaw 预览图](docs/assets/stclaw-preview.png)
 ```
 
 建议截图包含以下内容：
@@ -63,9 +63,9 @@ AnyBuddy 将 Agent 的工作方式与能力边界分开配置，避免将产品�
 
 容器需要提供 POSIX shell、`base64`、`dirname`、`mkdir` 和 `tr` 等基础命令。默认不限制本地 Docker 命令执行时长；可通过 `SANDBOX_DOCKER_IMAGE` 指定镜像，通过 `SANDBOX_DOCKER_TIMEOUT_MS` 设置正数毫秒超时或设置为 `0` 关闭超时。`SANDBOX_DOCKER_MAX_OUTPUT_BYTES` 和 `SANDBOX_DOCKER_MAX_TRANSFER_BYTES` 分别控制命令输出上限和文件传输上限。
 
-### culclaw.ini 配置
+### stclaw.ini 配置
 
-桌面应用启动时会读取 `culclaw.ini`：开发环境读取项目根目录，打包后读取应用 `.exe` 同级目录。可参考 `culclaw.ini.example` 配置 `[docker]`；INI 中的本地 Docker 配置优先于同名 `SANDBOX_DOCKER_*` 环境变量。
+桌面应用启动时会读取 `stclaw.ini`：开发环境读取项目根目录，打包后读取应用 `.exe` 同级目录。可参考 `stclaw.ini.example` 配置 `[docker]`；INI 中的本地 Docker 配置优先于同名 `SANDBOX_DOCKER_*` 环境变量。
 ### 安装依赖
 
 ```bash
@@ -146,13 +146,14 @@ ai-agent, agent-workflow, electron, react, typescript, sqlite, langchain, deskto
 网站：
 
 ```text
-https://github.com/<your-org-or-user>/anybuddy
+https://github.com/<your-org-or-user>/stclaw
 ```
 
 ## 参与贡献
 
-欢迎参与 AnyBuddy 的建设。无论是提交 bug、改进文档、优化界面体验、补充测试，还是参与 Agent Runtime 和工具体系建设，都可以从贡献指南开始。
+欢迎参与 STclaw 的建设。无论是提交 bug、改进文档、优化界面体验、补充测试，还是参与 Agent Runtime 和工具体系建设，都可以从贡献指南开始。
 
 开始贡献前，请先阅读 [docs/contributing.md](docs/contributing.md)。其中介绍了推荐的本地开发流程、代码规范、验证步骤和 Pull Request 要求。
 
 如果准备进行较大的改动，请先阅读 [docs/technical-architecture.md](docs/technical-architecture.md)，确保主进程、预加载层、渲染进程和 shared 契约之间的边界保持清晰。
+

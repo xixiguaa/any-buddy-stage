@@ -56,38 +56,46 @@ function createToolContext(settingsOverrides: Partial<AppSettings> = {}, taskTit
   const settings: AppSettings = {
     networkEnabled: true,
     webSearchEnabled: true,
+    tavilyApiKey: 'tvly-mock-key-12345',
     maxConcurrentRuns: 1,
     ...settingsOverrides,
   };
   return { task, run, model: null as ModelConfig | null, settings };
 }
 
-test('web_search prefers SearXNG results and applies filters', async () => {
+test('web_search performs Tavily search and applies filters and returns AI answer', async () => {
   const registry = new ToolRegistryService(createAppServiceMock() as never);
   const tool = registry.getTool('web_search');
   assert.ok(tool);
 
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (input: string | URL | Request) => {
+  globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
-    assert.match(url, /format=json/);
+    assert.equal(url, 'https://api.tavily.com/search');
+    assert.equal(init?.method, 'POST');
+    const body = JSON.parse(String(init?.body));
+    assert.equal(body.api_key, 'tvly-mock-key-12345');
+    assert.equal(body.query, 'openai');
+
     return new Response(JSON.stringify({
+      query: 'openai',
+      answer: 'OpenAI develops AI models including GPT-4o.',
       results: [
         {
           title: 'OpenAI API',
           url: 'https://openai.com/index/openai-api/',
-          content: 'Official API overview',
-          publishedDate: '2026-07-10T00:00:00Z',
+          content: 'Official API overview and documentation.',
+          published_date: '2026-07-10T00:00:00Z',
         },
         {
           title: 'OpenAI Docs',
           url: 'https://platform.openai.com/docs/overview',
-          content: 'Platform docs',
+          content: 'Platform developer docs.',
         },
         {
-          title: 'Example result',
-          url: 'https://example.com/post',
-          content: 'Example content',
+          title: 'Unmatched result',
+          url: 'https://other-site.com/post',
+          content: 'Other post content.',
         },
       ],
     }), {
@@ -104,7 +112,8 @@ test('web_search prefers SearXNG results and applies filters', async () => {
     });
 
     assert.equal(result.data.enabled, true);
-    assert.equal(result.data.provider, 'searxng');
+    assert.equal(result.data.provider, 'tavily');
+    assert.equal(result.data.answer, 'OpenAI develops AI models including GPT-4o.');
     assert.equal((result.data.results as Array<unknown>).length, 2);
     assert.deepEqual(
       (result.data.results as Array<{ url: string }>).map(item => item.url),
@@ -120,43 +129,28 @@ test('web_search prefers SearXNG results and applies filters', async () => {
   }
 });
 
-test('web_search falls back to DuckDuckGo when SearXNG is unavailable', async () => {
+test('web_search returns missing_tavily_api_key when key is not configured', async () => {
   const registry = new ToolRegistryService(createAppServiceMock() as never);
   const tool = registry.getTool('web_search');
   assert.ok(tool);
 
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (input: string | URL | Request) => {
-    const url = String(input);
-    if (url.includes('api.duckduckgo.com')) {
-      return new Response(JSON.stringify({
-        AbstractText: 'OpenAI official page',
-        AbstractURL: 'https://openai.com/index/openai-api/',
-        RelatedTopics: [],
-      }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    }
-
-    return new Response('Too Many Requests', { status: 429 });
-  };
+  const prevEnv = process.env.TAVILY_API_KEY;
+  delete process.env.TAVILY_API_KEY;
 
   try {
-    const result = await tool.execute(createToolContext({}, 'openai'), {
+    const result = await tool.execute(createToolContext({
+      tavilyApiKey: undefined,
+    }, 'openai'), {
       query: 'openai',
-      maxResults: 3,
     });
 
-    assert.equal(result.data.enabled, true);
-    assert.equal(result.data.provider, 'duckduckgo_instant_answer');
-    assert.equal(result.data.fallbackFrom, 'searxng');
-    assert.equal((result.data.results as Array<unknown>).length, 1);
-    const searxngAudit = (result.data.audit as { searxng?: { providerErrors?: Array<unknown> } }).searxng;
-    assert.ok(searxngAudit);
-    assert.equal(Array.isArray(searxngAudit?.providerErrors), true);
+    assert.equal(result.data.enabled, false);
+    assert.equal(result.data.reason, 'missing_tavily_api_key');
+    assert.match(result.summary, /Tavily API Key 未配置/);
   } finally {
-    globalThis.fetch = originalFetch;
+    if (prevEnv) {
+      process.env.TAVILY_API_KEY = prevEnv;
+    }
   }
 });
 
@@ -174,4 +168,28 @@ test('web_search returns disabled result when network search is off', async () =
 
   assert.equal(result.data.enabled, false);
   assert.equal(result.data.reason, 'network_disabled');
+});
+
+test('web_search handles Tavily API errors gracefully', async () => {
+  const registry = new ToolRegistryService(createAppServiceMock() as never);
+  const tool = registry.getTool('web_search');
+  assert.ok(tool);
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    return new Response('Invalid API Key', { status: 401, statusText: 'Unauthorized' });
+  };
+
+  try {
+    const result = await tool.execute(createToolContext({}, 'openai'), {
+      query: 'openai',
+    });
+
+    assert.equal(result.data.enabled, true);
+    assert.equal(result.data.provider, 'tavily');
+    assert.deepEqual(result.data.results, []);
+    assert.match(result.summary, /Tavily 联网搜索失败/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

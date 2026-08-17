@@ -37,7 +37,7 @@ test('local docker passes the upload script as one Docker argument', () => {
     'sandbox-container',
     'sh',
     '-lc',
-    script,
+    backendState.loadPersistentSkillEnvironment(script),
   ]);
 });
 
@@ -74,7 +74,7 @@ test('每个工作区使用与名称一致的 Docker 文件夹', () => {
     'sandbox-container',
     'sh',
     '-lc',
-    'pwd',
+    backendState.loadPersistentSkillEnvironment('pwd'),
   ]);
   assert.throws(() => resolveContainerWorkspacePath('../other'));
 });
@@ -189,11 +189,11 @@ test('global sandbox reuses the fixed stopped container and only stops it on clo
   await backend.start();
   await backend.close();
 
-  assert.equal(backendState.containerName, 'culclaw-sandbox-global');
+  assert.equal(backendState.containerName, 'stclaw-sandbox-global');
   assert.deepEqual(dockerCalls, [
-    ['ps', '-q', '--filter', 'name=^/culclaw-sandbox-global$'],
-    ['ps', '-aq', '--filter', 'name=^/culclaw-sandbox-global$'],
-    ['inspect', '--format', '{{ index .Config.Labels "culclaw.sandbox.id" }}', 'existing-container'],
+    ['ps', '-q', '--filter', 'name=^/stclaw-sandbox-global$'],
+    ['ps', '-aq', '--filter', 'name=^/stclaw-sandbox-global$'],
+    ['inspect', '--format', '{{ index .Config.Labels "stclaw.sandbox.id" }}', 'existing-container'],
     ['start', 'existing-container'],
     ['stop', 'existing-container'],
   ]);
@@ -215,12 +215,12 @@ test('global sandbox refuses a same-named container without the global label', a
     async close() {},
   };
 
-  await assert.rejects(backend.start(), /culclaw\.sandbox\.id 标签不是 global/);
+  await assert.rejects(backend.start(), /stclaw\.sandbox\.id 标签不是 global/);
   await backend.close();
 
   assert.deepEqual(dockerCalls, [
-    ['ps', '-q', '--filter', 'name=^/culclaw-sandbox-global$'],
-    ['inspect', '--format', '{{ index .Config.Labels "culclaw.sandbox.id" }}', 'foreign-container'],
+    ['ps', '-q', '--filter', 'name=^/stclaw-sandbox-global$'],
+    ['inspect', '--format', '{{ index .Config.Labels "stclaw.sandbox.id" }}', 'foreign-container'],
   ]);
 });
 
@@ -247,7 +247,7 @@ test('resetWorkspace clears only the container workspace contents', async () => 
     'sandbox-container',
     'sh',
     '-lc',
-    'find . -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +',
+    backendState.loadPersistentSkillEnvironment('find . -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +'),
   ]]);
 });
 
@@ -274,7 +274,7 @@ test('removeWorkspaceDirectory removes only the selected Docker workspace direct
     'sandbox-container',
     'sh',
     '-lc',
-    "rm -rf -- '/workspace/retained-local-workspace'",
+    backendState.loadPersistentSkillEnvironment("rm -rf -- '/workspace/retained-local-workspace'"),
   ]]);
 });
 
@@ -289,7 +289,7 @@ test('downloadWorkspaceFiles returns Docker workspace paths and continues after 
   backendState.executor = {
     async runDocker(args: string[]) {
       const command = args.at(-1);
-      if (command === 'find . -type f -print0') {
+      if (command?.endsWith('find . -type f -print0')) {
         return {
           stdout: './deliverables/ok.txt\0./deliverables/too-large.bin\0./src/result.ts\0',
           stderr: '',
@@ -347,7 +347,7 @@ test('downloadWorkspaceFiles retains the total transfer limit across individual 
   backendState.executor = {
     async runDocker(args: string[]) {
       const command = args.at(-1);
-      if (command === 'find . -type f -print0') {
+      if (command?.endsWith('find . -type f -print0')) {
         return { stdout: './one.txt\0./two.txt\0', stderr: '', exitCode: 0, truncated: false };
       }
 

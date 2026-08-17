@@ -1,4 +1,4 @@
-import { createCulclawClients } from '../../api/clients.js'
+import { createStclawClients } from '../../api/clients.js'
 import { rendererApi } from '../../api/bridge.js'
 import TaskComposer from '../../components/TaskComposer.js'
 import { useTaskDetail } from './TaskDetailContext.js'
@@ -39,8 +39,8 @@ export default function TaskDetailComposerSection() {
         isResponding={isAgentWorking}
         onStop={async () => {
           if (!currentRun) return
-          // 使用 Culclaw API 取消 Agent 运行
-          const clients = createCulclawClients(rendererApi)
+          // 使用 STclaw API 取消 Agent 运行
+          const clients = createStclawClients(rendererApi)
           const result = await clients.agentRun.cancel(currentRun.id)
           if (!result.ok) {
             throw new Error(result.error.message)
@@ -60,8 +60,8 @@ export default function TaskDetailComposerSection() {
         }}
         onClearDraft={() => clearDraft(taskId)}
         onSend={async (content, options) => {
-          // 使用 Culclaw API 更新任务设置
-          const clients = createCulclawClients(rendererApi)
+          // 使用 STclaw API 更新任务设置
+          const clients = createStclawClients(rendererApi)
           const updateResult = await clients.task.update(taskId, {
             mode: options.mode,
             modelId: options.modelId,

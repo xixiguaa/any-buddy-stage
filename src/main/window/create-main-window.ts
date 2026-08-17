@@ -2,6 +2,7 @@ import { app, BrowserWindow, Menu } from 'electron'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { logProcessError } from '../runtime/error-logger.js'
+import { APP_NAME } from '../../shared/constants.js'
 
 export function createMainWindow() {
   const currentDir = typeof __dirname !== 'undefined' ? __dirname : dirname(fileURLToPath(import.meta.url))
@@ -15,7 +16,7 @@ export function createMainWindow() {
     minWidth: 1280,
     minHeight: 800,
     backgroundColor: '#f4f1eb',
-    title: 'CulClaw',
+    title: APP_NAME,
     /* 设置应用窗口图标 */
     icon: windowIcon,
     webPreferences: {

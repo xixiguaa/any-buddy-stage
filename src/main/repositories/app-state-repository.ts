@@ -392,6 +392,7 @@ export class AppStateRepository {
     const settings: AppSettings = {
       networkEnabled: settingsMap.networkEnabled === 'true',
       webSearchEnabled: settingsMap.webSearchEnabled === 'true',
+      tavilyApiKey: settingsMap.tavilyApiKey || undefined,
       maxConcurrentRuns: settingsMap.maxConcurrentRuns ? parseInt(settingsMap.maxConcurrentRuns, 10) : 2,
       defaultWorkspaceId: settingsMap.defaultWorkspaceId || undefined,
       sandboxEnabled: settingsMap.sandboxEnabled === 'true',

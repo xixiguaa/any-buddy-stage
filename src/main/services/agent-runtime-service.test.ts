@@ -56,7 +56,7 @@ function createWebSearchTool(): ToolDefinition {
   };
 }
 
-test('buildDeepAgentTools only mounts web_search when web-search connector is selected', () => {
+test('buildDeepAgentTools mounts web_search when webSearchEnabled is true or connector is selected', () => {
   const toolRegistry = {
     listTools() {
       return [createWebSearchTool()];
@@ -68,10 +68,16 @@ test('buildDeepAgentTools only mounts web_search when web-search connector is se
     deepAgentExecutor: { execute: async () => true },
   });
 
-  const withoutConnector = (service as any).buildDeepAgentTools(createContext([])) as ToolDefinition[];
-  const withConnector = (service as any).buildDeepAgentTools(createContext(['web-search'])) as ToolDefinition[];
+  const withSettingsEnabled = (service as any).buildDeepAgentTools(createContext([])) as ToolDefinition[];
+  assert.equal(withSettingsEnabled.length, 1);
+  assert.equal(withSettingsEnabled[0]?.name, 'web_search');
 
-  assert.equal(withoutConnector.length, 0);
+  const contextDisabled = createContext([]);
+  contextDisabled.settings.webSearchEnabled = false;
+  const withSettingsDisabled = (service as any).buildDeepAgentTools(contextDisabled) as ToolDefinition[];
+  assert.equal(withSettingsDisabled.length, 0);
+
+  const withConnector = (service as any).buildDeepAgentTools(createContext(['web-search'])) as ToolDefinition[];
   assert.equal(withConnector.length, 1);
   assert.equal(withConnector[0]?.name, 'web_search');
 });

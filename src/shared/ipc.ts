@@ -110,7 +110,7 @@ export const IPC_CHANNELS = {
   configImportSkill: 'config:import-skill',
 } as const
 
-export type CulclawApi = {
+export type StclawApi = {
   task: {
     list(filter?: TaskFilter): Promise<IpcResult<TaskSummary[]>>
     get(taskId: string): Promise<IpcResult<Task | null>>
@@ -183,10 +183,13 @@ export type CulclawApi = {
 }
 
 /* 兼容性类型别名 */
-export type AnybuddyApi = CulclawApi
+export type CulclawApi = StclawApi
+export type AnybuddyApi = StclawApi
 
 declare global {
   interface Window {
+    stclaw?: StclawApi
+    stclawApi?: StclawApi
     culclaw?: CulclawApi
     anybuddy?: AnybuddyApi
     culclawApi?: CulclawApi

@@ -1,4 +1,4 @@
-import { Form, Switch, InputNumber, Select, Card, Spin } from 'antd'
+import { Form, Switch, InputNumber, Select, Card, Spin, Input } from 'antd'
 import { useAppStore } from '../../stores/app-store.js'
 
 export default function SettingsPage() {
@@ -24,25 +24,36 @@ export default function SettingsPage() {
       <div style={{ maxWidth: '600px' }}>
         <Card style={{ borderRadius: 12, border: '1px solid #f1f5f9', boxShadow: '0 4px 12px rgba(0,0,0,0.01)' }}>
           <Form layout="vertical" initialValues={settings}>
-            <Form.Item label="允许访问外部网络" valuePropName="checked" style={{ marginBottom: 20 }}>
+            {/* 允许联网搜索与外部访问统一开关 */}
+            <Form.Item label="允许联网搜索" valuePropName="checked" style={{ marginBottom: settings.webSearchEnabled ? 12 : 20 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: '13px', color: '#64748b' }}>允许 Agent 通过外部连接器进行 API 请求与信息获取</span>
+                <span style={{ fontSize: '13px', color: '#64748b' }}>当执行复杂研究任务时，允许 Agent 使用 Tavily AI 检索时效信息</span>
                 <Switch 
-                  checked={settings.networkEnabled}
-                  onChange={checked => updateSettings({ networkEnabled: checked })}
+                  checked={settings.webSearchEnabled}
+                  onChange={checked => updateSettings({ networkEnabled: checked, webSearchEnabled: checked })}
                 />
               </div>
             </Form.Item>
 
-            <Form.Item label="允许联网搜索" valuePropName="checked" style={{ marginBottom: 20 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: '13px', color: '#64748b' }}>当执行复杂研究任务时，允许 Agent 使用搜索引擎检索时效信息</span>
-                <Switch 
-                  checked={settings.webSearchEnabled}
-                  onChange={checked => updateSettings({ webSearchEnabled: checked })}
-                />
+            {settings.webSearchEnabled && (
+              <div style={{ background: '#f8fafc', padding: '12px 14px', borderRadius: 8, border: '1px solid #e2e8f0', marginBottom: 20 }}>
+                <Form.Item label="Tavily API Key" style={{ marginBottom: 0 }}>
+                  <Input.Password
+                    placeholder="tvly-xxxxxxxxxxxxxxxxxxxx"
+                    value={settings.tavilyApiKey ?? ''}
+                    onChange={e => updateSettings({ tavilyApiKey: e.target.value.trim() || undefined })}
+                    style={{ borderRadius: 6, marginBottom: 6 }}
+                  />
+                  <div style={{ fontSize: '12px', color: '#64748b', lineHeight: '1.6' }}>
+                    Tavily AI 专为 AI Agent 研发，每月提供 1,000 次免费调用（无需信用卡）。可前往{' '}
+                    <a href="https://tavily.com" target="_blank" rel="noreferrer" style={{ color: '#2563eb' }}>
+                      tavily.com
+                    </a>{' '}
+                    注册并复制 API Key。若未配置，Agent 发起联网搜索时将提醒添加。
+                  </div>
+                </Form.Item>
               </div>
-            </Form.Item>
+            )}
 
             <Form.Item label="最大并发运行任务数" style={{ marginBottom: 20 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>

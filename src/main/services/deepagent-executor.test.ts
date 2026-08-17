@@ -98,7 +98,7 @@ test('技能缺少配置时正常结束运行，避免对话持续卡在执行�
 });
 
 test('single artifact host write failure does not block later exports', async (t) => {
-  const workspacePath = await mkdtemp(path.join(os.tmpdir(), 'culclaw-artifact-export-'));
+  const workspacePath = await mkdtemp(path.join(os.tmpdir(), 'stclaw-artifact-export-'));
   t.after(async () => {
     await rm(workspacePath, { recursive: true, force: true });
   });
@@ -160,7 +160,7 @@ test('stripThinkingContent handles multiline and attributed think blocks', () =>
 });
 
 test('Docker 产物路径会映射为真实本地工作区路径', () => {
-  const workspacePath = path.join(os.tmpdir(), 'culclaw-workspace', '2026-08-11 16-56-15');
+  const workspacePath = path.join(os.tmpdir(), 'stclaw-workspace', '2026-08-11 16-56-15');
   const localPath = path.join(path.resolve(workspacePath), 'deliverables', 'xxxx.md');
 
   assert.equal(
@@ -178,7 +178,7 @@ test('Docker 产物路径会映射为真实本地工作区路径', () => {
 });
 
 test('第二次改写同路径产物时，按容器执行前快照同步到主机工作区', async (t) => {
-  const workspacePath = await mkdtemp(path.join(os.tmpdir(), 'culclaw-artifact-sync-'));
+  const workspacePath = await mkdtemp(path.join(os.tmpdir(), 'stclaw-artifact-sync-'));
   t.after(async () => {
     await rm(workspacePath, { recursive: true, force: true });
   });

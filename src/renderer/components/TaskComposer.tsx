@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useCallback } from 'react'
-import { createCulclawClients } from '../api/clients.js'
+import { createStclawClients } from '../api/clients.js'
 import { rendererApi } from '../api/bridge.js'
 import { Input, Select, Button, Space, Divider, Checkbox, Tooltip, Modal, Tag } from 'antd'
 import {
@@ -284,8 +284,8 @@ export default function TaskComposer({
   const [localSkills, setLocalSkills] = useState<string[]>([])
   const [skillsLoaded, setSkillsLoaded] = useState(false)
   useEffect(() => {
-    // 使用 Culclaw API 客户端获取技能
-    const clients = createCulclawClients(rendererApi)
+    // 使用 STclaw API 客户端获取技能
+    const clients = createStclawClients(rendererApi)
     void clients.config.listSkills().then(result => {
       if (result.ok) {
         setLocalSkills(result.data)

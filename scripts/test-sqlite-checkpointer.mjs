@@ -2,7 +2,7 @@ import { SqliteSaver } from '@langchain/langgraph-checkpoint-sqlite';
 import { rmSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 
-const dbFile = path.resolve('userData/anybuddy-checkpoints.db');
+const dbFile = path.resolve('userData/stclaw-checkpoints.db');
 mkdirSync(path.dirname(dbFile), { recursive: true });
 rmSync(dbFile, { force: true });
 

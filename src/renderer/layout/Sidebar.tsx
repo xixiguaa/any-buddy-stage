@@ -23,7 +23,7 @@ import {
 import { Sparkles, ShieldAlert, Award, MoreHorizontal } from 'lucide-react'
 import logoImg from '../assets/img/logo.png'
 import { useAppStore } from '../stores/app-store.js'
-import { createCulclawClients } from '../api/clients.js'
+import { createStclawClients } from '../api/clients.js'
 import { rendererApi } from '../api/bridge.js'
 import CustomPopover from '../components/Popover.js'
 
@@ -205,7 +205,7 @@ export default function Sidebar() {
       return
     }
 
-    const clients = createCulclawClients(rendererApi)
+    const clients = createStclawClients(rendererApi)
     const result = await clients.workspace.openFolder(task.primaryWorkspaceId)
     if (!result.ok) {
       Modal.error({
@@ -690,7 +690,7 @@ export default function Sidebar() {
                                           e.stopPropagation()
                                           setActiveWorkspacePopoverId(null)
                                           // 打开本地文件夹
-                                          const clients = createCulclawClients(rendererApi)
+                                          const clients = createStclawClients(rendererApi)
                                           const res = await clients.workspace.openFolder(workspace.id)
                                           if (!res.ok) {
                                             Modal.error({
@@ -718,7 +718,7 @@ export default function Sidebar() {
                                             okText: '确认',
                                             cancelText: '取消',
                                             onOk: async () => {
-                                              const clients = createCulclawClients(rendererApi)
+                                              const clients = createStclawClients(rendererApi)
                                               await clients.workspace.remove(workspace.id)
                                               const refreshed = await clients.workspace.list()
                                               if (refreshed.ok) {
@@ -1019,25 +1019,36 @@ export default function Sidebar() {
               <div>
                 <h2 style={{ fontSize: '18px', fontWeight: 700, color: '#0f172a', marginBottom: '24px' }}>系统设置</h2>
                 <Form layout="vertical" initialValues={settings}>
-                  <Form.Item label="允许访问外部网络" style={{ marginBottom: '20px' }}>
+                  {/* 允许联网搜索与外部访问统一开关 */}
+                  <Form.Item label="允许联网搜索" style={{ marginBottom: settings.webSearchEnabled ? '12px' : '20px' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span style={{ fontSize: '13px', color: '#64748b' }}>允许 Agent 通过外部连接器进行 API 请求与信息获取</span>
+                      <span style={{ fontSize: '13px', color: '#64748b' }}>当执行复杂研究任务时，允许 Agent 使用 Tavily AI 检索时效信息</span>
                       <Switch
-                        checked={settings.networkEnabled}
-                        onChange={checked => updateSettings({ networkEnabled: checked })}
+                        checked={settings.webSearchEnabled}
+                        onChange={checked => updateSettings({ networkEnabled: checked, webSearchEnabled: checked })}
                       />
                     </div>
                   </Form.Item>
 
-                  <Form.Item label="允许联网搜索" style={{ marginBottom: '20px' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span style={{ fontSize: '13px', color: '#64748b' }}>当执行复杂研究任务时，允许 Agent 使用搜索引擎检索时效信息</span>
-                      <Switch
-                        checked={settings.webSearchEnabled}
-                        onChange={checked => updateSettings({ webSearchEnabled: checked })}
-                      />
+                  {settings.webSearchEnabled && (
+                    <div style={{ background: '#f8fafc', padding: '12px 14px', borderRadius: 8, border: '1px solid #e2e8f0', marginBottom: '20px' }}>
+                      <Form.Item label="Tavily API Key" style={{ marginBottom: 0 }}>
+                        <Input.Password
+                          placeholder="tvly-xxxxxxxxxxxxxxxxxxxx"
+                          value={settings.tavilyApiKey ?? ''}
+                          onChange={e => updateSettings({ tavilyApiKey: e.target.value.trim() || undefined })}
+                          style={{ borderRadius: 6, marginBottom: 6 }}
+                        />
+                        <div style={{ fontSize: '12px', color: '#64748b', lineHeight: '1.6' }}>
+                          Tavily AI 专为 AI Agent 研发，每月提供 1,000 次免费调用（无需信用卡）。可前往{' '}
+                          <a href="https://tavily.com" target="_blank" rel="noreferrer" style={{ color: '#2563eb' }}>
+                            tavily.com
+                          </a>{' '}
+                          注册并复制 API Key。若未配置，Agent 发起联网搜索时将提醒添加。
+                        </div>
+                      </Form.Item>
                     </div>
-                  </Form.Item>
+                  )}
 
                   <Form.Item label="最大并发运行任务数" style={{ marginBottom: '20px' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -1078,7 +1089,7 @@ export default function Sidebar() {
               <div>
                 <h2 style={{ fontSize: '18px', fontWeight: 700, color: '#0f172a', marginBottom: '6px' }}>自定义模型</h2>
                 <div style={{ fontSize: '12px', color: '#94a3b8', marginBottom: '20px' }}>
-                  本地配置文件保存路径：<code>%USERPROFILE%\.anybuddy\models.json</code>
+                  本地配置文件保存路径：<code>%USERPROFILE%\.stclaw\models.json</code>
                 </div>
 
                 <div style={{ marginBottom: '24px' }}>

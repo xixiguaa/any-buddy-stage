@@ -73,11 +73,11 @@ const DOCKER_IMAGES_BY_TYPE = {
 /** Docker 沙箱中唯一允许读写用户工作区文件的真实目录。 */
 export const DOCKER_SANDBOX_WORKDIR = '/workspace';
 /** 跨运行保留技能凭证的 Docker 命名卷，不映射到宿主工作区。 */
-const SKILL_ENV_VOLUME_NAME = 'culclaw-skill-env';
-const SKILL_ENV_DIRECTORY = '/run/culclaw/skill-env';
-const SKILL_ENV_HELPER_DIRECTORY = '/tmp/culclaw-bin';
+const SKILL_ENV_VOLUME_NAME = 'stclaw-skill-env';
+const SKILL_ENV_DIRECTORY = '/run/stclaw/skill-env';
+const SKILL_ENV_HELPER_DIRECTORY = '/tmp/stclaw-bin';
 const GLOBAL_SANDBOX_ID = 'global';
-const GLOBAL_CONTAINER_NAME = 'culclaw-sandbox-global';
+const GLOBAL_CONTAINER_NAME = 'stclaw-sandbox-global';
 
 type DockerImageType = keyof typeof DOCKER_IMAGES_BY_TYPE;
 
@@ -263,7 +263,7 @@ export class DockerSandboxBackend extends BaseSandbox {
     this.containerName = this.id === GLOBAL_SANDBOX_ID
       ? GLOBAL_CONTAINER_NAME
       // 运行 ID 已唯一，使用稳定名称以便创建命令中止后仍能定位并清理容器。
-      : 'culclaw-sandbox-' + this.id;
+      : 'stclaw-sandbox-' + this.id;
     if (options.workspaceName) {
       this.setWorkspaceName(options.workspaceName, options.workspaceId);
     }
@@ -403,7 +403,7 @@ export class DockerSandboxBackend extends BaseSandbox {
     await Promise.all([closePromise, closeRunSandboxes()]);
   }
 
-  /** 从 culclaw.ini 或环境变量读取本地 Docker 配置。 */
+  /** 从 stclaw.ini 或环境变量读取本地 Docker 配置。 */
   static async fromEnvironment(
     iniPath?: string,
     environment: Record<string, string | undefined> = process.env,
@@ -848,7 +848,7 @@ export class DockerSandboxBackend extends BaseSandbox {
       '--name',
       this.containerName,
       '--label',
-      'culclaw.sandbox.id=' + this.id,
+      'stclaw.sandbox.id=' + this.id,
       '--mount',
       'type=volume,src=' + SKILL_ENV_VOLUME_NAME + ',dst=' + SKILL_ENV_DIRECTORY,
       this.dockerImage,
@@ -876,7 +876,7 @@ export class DockerSandboxBackend extends BaseSandbox {
     const result = await this.runDocker([
       'inspect',
       '--format',
-      '{{ index .Config.Labels "culclaw.sandbox.id" }}',
+      '{{ index .Config.Labels "stclaw.sandbox.id" }}',
       containerId,
     ]);
     if (result.exitCode !== 0) {
@@ -886,7 +886,7 @@ export class DockerSandboxBackend extends BaseSandbox {
     if (result.stdout.trim() !== GLOBAL_SANDBOX_ID) {
       throw new Error(
         '固定 Docker 容器 ' + this.containerName
-        + ' 的 culclaw.sandbox.id 标签不是 global，拒绝复用、启动或停止该容器。',
+        + ' 的 stclaw.sandbox.id 标签不是 global，拒绝复用、启动或停止该容器。',
       );
     }
   }
@@ -946,10 +946,10 @@ export class DockerSandboxBackend extends BaseSandbox {
   private createContainerBootstrapScript(): string {
     return [
       'mkdir -p ' + shellQuote(this.containerWorkdir) + ' ' + shellQuote(SKILL_ENV_DIRECTORY) + ' ' + shellQuote(SKILL_ENV_HELPER_DIRECTORY),
-      "cat > " + shellQuote(SKILL_ENV_HELPER_DIRECTORY + '/culclaw-set-env') + " <<'EOF'",
+      "cat > " + shellQuote(SKILL_ENV_HELPER_DIRECTORY + '/stclaw-set-env') + " <<'EOF'",
       '#!/bin/sh',
       'set -eu',
-      'if [ "$#" -ne 2 ]; then echo "usage: culclaw-set-env NAME VALUE" >&2; exit 2; fi',
+      'if [ "$#" -ne 2 ]; then echo "usage: stclaw-set-env NAME VALUE" >&2; exit 2; fi',
       'key="$1"',
       'value="$2"',
       'case "$key" in "" | [0-9]* | *[!A-Za-z0-9_]*) echo "invalid environment variable name" >&2; exit 2 ;; esac',
@@ -965,7 +965,7 @@ export class DockerSandboxBackend extends BaseSandbox {
       'chmod 600 "$temporary"',
       'mv -f "$temporary" "$target"',
       'EOF',
-      'chmod 700 ' + shellQuote(SKILL_ENV_HELPER_DIRECTORY + '/culclaw-set-env'),
+      'chmod 700 ' + shellQuote(SKILL_ENV_HELPER_DIRECTORY + '/stclaw-set-env'),
       'while :; do sleep 3600; done',
     ].join('\n');
   }

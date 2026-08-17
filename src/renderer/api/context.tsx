@@ -1,34 +1,39 @@
 import { createContext, useContext, type ReactNode } from 'react'
-import type { CulclawClients } from './clients.js'
+import type { StclawClients } from './clients.js'
 
-// 创建 Culclaw API 客户端 Context
-const CulclawApiContext = createContext<CulclawClients | null>(null)
+// 创建 STclaw API 客户端 Context
+const StclawApiContext = createContext<StclawClients | null>(null)
 
 /**
- * Culclaw API 上下文提供者组件
+ * STclaw API 上下文提供者组件
  */
-export function CulclawApiProvider({
+export function StclawApiProvider({
   clients,
   children,
 }: {
-  clients: CulclawClients
+  clients: StclawClients
   children: ReactNode
 }) {
-  return <CulclawApiContext.Provider value={clients}>{children}</CulclawApiContext.Provider>
+  return <StclawApiContext.Provider value={clients}>{children}</StclawApiContext.Provider>
 }
 
 /**
- * 获取 Culclaw API 客户端实例 Hook
+ * 获取 STclaw API 客户端实例 Hook
  */
-export function useCulclawClients() {
-  const value = useContext(CulclawApiContext)
+export function useStclawClients() {
+  const value = useContext(StclawApiContext)
   if (!value) {
-    throw new Error('CulclawApiProvider is missing')
+    throw new Error('StclawApiProvider is missing')
   }
   return value
 }
 
 // 兼容性导出别名
-export const AnybuddyApiContext = CulclawApiContext
-export const AnybuddyApiProvider = CulclawApiProvider
-export const useAnybuddyClients = useCulclawClients
+export const CulclawApiContext = StclawApiContext
+export const CulclawApiProvider = StclawApiProvider
+export const useCulclawClients = useStclawClients
+
+export const AnybuddyApiContext = StclawApiContext
+export const AnybuddyApiProvider = StclawApiProvider
+export const useAnybuddyClients = useStclawClients
+

@@ -14,7 +14,7 @@ import type {
   WorkspaceSummary,
   WorkspaceArtifact,
 } from '../../../shared/types.js'
-import { createCulclawClients } from '../../api/clients.js'
+import { createStclawClients } from '../../api/clients.js'
 import { rendererApi } from '../../api/bridge.js'
 import { useAppStore } from '../../stores/app-store.js'
 import { getPlanApprovalText, isPlanApproval } from './task-detail-utils.js'
@@ -233,8 +233,8 @@ export function TaskDetailProvider({ children }: { children: ReactNode }) {
       okType: 'danger',
       cancelText: '取消',
       onOk: async () => {
-        // 使用 Culclaw API 清除运行记录
-        const clients = createCulclawClients(rendererApi)
+        // 使用 STclaw API 清除运行记录
+        const clients = createStclawClients(rendererApi)
         const result = await clients.agentRun.clearByTask(taskId ?? '')
         if (result.ok) {
           await selectTask(taskId ?? '')
@@ -262,8 +262,8 @@ export function TaskDetailProvider({ children }: { children: ReactNode }) {
   const handleSwitchExpert = async (expert: ExpertPreset) => {
     if (!taskId) return
     if (expert.id === task?.activeExpertId) return
-    // 使用 Culclaw API 切换 Expert
-    const clients = createCulclawClients(rendererApi)
+    // 使用 STclaw API 切换 Expert
+    const clients = createStclawClients(rendererApi)
     const updateResult = await clients.task.update(taskId, {
       activeExpertId: expert.id,
       expertIds: task?.expertIds.includes(expert.id) ? task.expertIds : [...(task?.expertIds ?? []), expert.id],
@@ -288,8 +288,8 @@ export function TaskDetailProvider({ children }: { children: ReactNode }) {
 
   const handleApprovePlan = async (approvalId: string) => {
     if (!taskId) return
-    // 使用 Culclaw API 审批 Execution Plan
-    const clients = createCulclawClients(rendererApi)
+    // 使用 STclaw API 审批 Execution Plan
+    const clients = createStclawClients(rendererApi)
     const approval = taskApprovals.find((item) => item.id === approvalId)
     const approvedPlan = approval ? getPlanApprovalText(approval) : ''
     const approvalResult = await clients.agentRun.approve(approvalId, 'approved')

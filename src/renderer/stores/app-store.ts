@@ -17,9 +17,9 @@ import type {
   TaskWorkspaceContext,
   WorkspaceSummary,
 } from '../../shared/types.js'
-import { createCulclawClients } from '../api/clients.js'
+import { createStclawClients } from '../api/clients.js'
 import { rendererApi } from '../api/bridge.js'
-import { useCulclawClients } from '../api/context.js'
+import { useStclawClients } from '../api/context.js'
 import { buildVisibleMessages, isPersistedFinalAssistantMessage } from './runtime-message-view.js'
 import { mergeTaskSummary } from './task-runtime-view.js'
 
@@ -126,7 +126,8 @@ let selectedTaskPatchRaf: number | null = null
 let selectedTaskPatchQueue: TaskRuntimePayload[] = []
 let selectedTaskPatchTaskId: string | null = null
 let selectedTaskPatchSubscriptionVersion = 0
-const RECENT_EXPERTS_STORAGE_KEY = 'culclaw.recentExperts'
+const RECENT_EXPERTS_STORAGE_KEY = 'stclaw.recentExperts'
+const LEGACY_RECENT_EXPERTS_STORAGE_KEY = 'culclaw.recentExperts'
 const RECENT_EXPERTS_MAX_AGE_MS = 2 * 24 * 60 * 60 * 1000
 const STREAM_BATCH_FALLBACK_MS = 80
 
@@ -136,7 +137,7 @@ function parseRecentExpertsFromStorage(): ExpertPreset[] {
   }
 
   try {
-    const raw = window.localStorage.getItem(RECENT_EXPERTS_STORAGE_KEY)
+    const raw = window.localStorage.getItem(RECENT_EXPERTS_STORAGE_KEY) ?? window.localStorage.getItem(LEGACY_RECENT_EXPERTS_STORAGE_KEY)
     if (!raw) {
       return []
     }
@@ -734,14 +735,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ recentExperts: [] })
   },
   async refreshTaskIndex() {
-    const clients = createCulclawClients(rendererApi)
+    const clients = createStclawClients(rendererApi)
     const result = await clients.task.list()
     if (result.ok) {
       set({ tasks: result.data })
     }
   },
   async bootstrap() {
-    const clients = createCulclawClients(rendererApi)
+    const clients = createStclawClients(rendererApi)
     const [tasksResult, workspacesResult, settingsResult, runsResult, runningTasksResult] = await Promise.all([
       clients.task.list(),
       clients.workspace.list(),
@@ -811,7 +812,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       })
     }
 
-    const clients = createCulclawClients(rendererApi)
+    const clients = createStclawClients(rendererApi)
     const [taskResult, taskWorkspacesResult, messagesResult, draftResult, runsResult, eventsResult, approvalsResult] = await Promise.all([
       clients.task.get(taskId),
       clients.task.listWorkspaces(taskId),
@@ -905,7 +906,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     await get().selectTask(taskId)
   },
   async createTask(input: CreateTaskInput, initialMessage) {
-    const clients = createCulclawClients(rendererApi)
+    const clients = createStclawClients(rendererApi)
     const result = await clients.task.create(input)
     if (!result.ok) {
       throw new Error(result.error.message)
@@ -933,7 +934,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     return task
   },
   async createWorkspace(input: CreateWorkspaceInput) {
-    const clients = createCulclawClients(rendererApi)
+    const clients = createStclawClients(rendererApi)
     const result = await clients.workspace.createFromPath(input)
     if (!result.ok) {
       throw new Error(result.error.message)
@@ -946,7 +947,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     return undefined
   },
   async createWorkspaceFromFolderPicker() {
-    const clients = createCulclawClients(rendererApi)
+    const clients = createStclawClients(rendererApi)
     const picked = await clients.workspace.pickFolder()
     if (!picked.ok || !picked.data) {
       return undefined
@@ -967,7 +968,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     })
   },
   async sendMessage(taskId: string, content: string) {
-    const clients = createCulclawClients(rendererApi)
+    const clients = createStclawClients(rendererApi)
     const result = await clients.message.create(taskId, { content, role: 'user' })
     if (!result.ok) {
       throw new Error(result.error.message)
@@ -992,7 +993,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
   async loadDraft(taskId: string) {
-    const clients = createCulclawClients(rendererApi)
+    const clients = createStclawClients(rendererApi)
     const result = await clients.draft.get(taskId)
     set(state => {
       const drafts = { ...state.drafts }
@@ -1018,7 +1019,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       return
     }
 
-    const clients = createCulclawClients(rendererApi)
+    const clients = createStclawClients(rendererApi)
     const result = await clients.draft.save(taskId, draft)
     if (result.ok) {
       set(state => ({
@@ -1030,7 +1031,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
   async clearDraft(taskId: string) {
-    const clients = createCulclawClients(rendererApi)
+    const clients = createStclawClients(rendererApi)
     await clients.draft.clear(taskId)
     set(state => {
       const next = { ...state.drafts }
@@ -1039,7 +1040,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     })
   },
   async startRun(taskId: string) {
-    const clients = createCulclawClients(rendererApi)
+    const clients = createStclawClients(rendererApi)
     const result = await clients.agentRun.start(taskId, { agentName: 'Main Agent', kind: 'main' })
     if (!result.ok) {
       throw new Error(result.error.message)
@@ -1047,28 +1048,28 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     await get().reloadTask(taskId)
   },
   async pauseRun(runId: string) {
-    const clients = createCulclawClients(rendererApi)
+    const clients = createStclawClients(rendererApi)
     const result = await clients.agentRun.pause(runId)
     if (!result.ok) {
       throw new Error(result.error.message)
     }
   },
   async resumeRun(runId: string) {
-    const clients = createCulclawClients(rendererApi)
+    const clients = createStclawClients(rendererApi)
     const result = await clients.agentRun.resume(runId)
     if (!result.ok) {
       throw new Error(result.error.message)
     }
   },
   async cancelRun(runId: string) {
-    const clients = createCulclawClients(rendererApi)
+    const clients = createStclawClients(rendererApi)
     const result = await clients.agentRun.cancel(runId)
     if (!result.ok) {
       throw new Error(result.error.message)
     }
   },
   async approveTask(approvalId: string, decision: 'approved' | 'rejected' | 'edited', editedArgs?: Record<string, unknown>) {
-    const clients = createCulclawClients(rendererApi)
+    const clients = createStclawClients(rendererApi)
     const result = await clients.agentRun.approve(approvalId, decision, editedArgs)
     if (!result.ok) {
       throw new Error(result.error.message)
@@ -1087,7 +1088,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     await get().approveTask(interruptId, decision, editedArgs)
   },
   async updateSettings(patch: Partial<AppSettings>) {
-    const clients = createCulclawClients(rendererApi)
+    const clients = createStclawClients(rendererApi)
     const result = await clients.settings.update(patch)
     if (result.ok) {
       set({ settings: result.data })
@@ -1103,7 +1104,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ sidebarTimeRange: value })
   },
   async loadCustomModels() {
-    const clients = createCulclawClients(rendererApi)
+    const clients = createStclawClients(rendererApi)
     const result = await clients.config.readModels()
     if (result.ok) {
       try {
@@ -1115,21 +1116,21 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
   async loadExperts() {
-    const clients = createCulclawClients(rendererApi)
+    const clients = createStclawClients(rendererApi)
     const result = await clients.expert.list()
     if (result.ok) {
       set({ experts: result.data })
     }
   },
   async loadExpertTeams() {
-    const clients = createCulclawClients(rendererApi)
+    const clients = createStclawClients(rendererApi)
     const result = await clients.expertTeam.list()
     if (result.ok) {
       set({ expertTeams: result.data })
     }
   },
   async createExpert(input) {
-    const clients = createCulclawClients(rendererApi)
+    const clients = createStclawClients(rendererApi)
     const result = await clients.expert.create(input)
     if (result.ok) {
       set(state => ({ experts: [...state.experts.filter(expert => expert.id !== result.data.id), result.data] }))
@@ -1138,14 +1139,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     return undefined
   },
   async deleteExpert(expertId) {
-    const clients = createCulclawClients(rendererApi)
+    const clients = createStclawClients(rendererApi)
     const result = await clients.expert.delete(expertId)
     if (result.ok) {
       set(state => ({ experts: state.experts.filter(expert => expert.id !== expertId) }))
     }
   },
   async deleteTask(taskId) {
-    const clients = createCulclawClients(rendererApi)
+    const clients = createStclawClients(rendererApi)
     const result = await clients.task.delete(taskId)
     if (result.ok) {
       const workspacesResult = await clients.workspace.list()
@@ -1161,7 +1162,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
   async saveCustomModels(models) {
-    const clients = createCulclawClients(rendererApi)
+    const clients = createStclawClients(rendererApi)
     const sanitized = sanitizeModelConfigs(models)
     const content = JSON.stringify(sanitized, null, 2)
     const result = await clients.config.writeModels(content)
@@ -1170,14 +1171,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
   async loadMcpConfig() {
-    const clients = createCulclawClients(rendererApi)
+    const clients = createStclawClients(rendererApi)
     const result = await clients.config.readMcp()
     if (result.ok) {
       set({ mcpConfigRaw: result.data })
     }
   },
   async saveMcpConfig(content) {
-    const clients = createCulclawClients(rendererApi)
+    const clients = createStclawClients(rendererApi)
     const result = await clients.config.writeMcp(content)
     if (result.ok) {
       set({ mcpConfigRaw: content })
@@ -1200,14 +1201,16 @@ function awaitSummary(task: Task, workspaces: WorkspaceSummary[]): TaskSummary {
 }
 
 /**
- * Culclaw 应用初始化 Hook
+ * STclaw 应用初始化 Hook
  */
-export function useCulclawBootstrap() {
+export function useStclawBootstrap() {
   const bootstrap = useAppStore(state => state.bootstrap)
   const initialized = useAppStore(state => state.initialized)
-  const clients = useCulclawClients()
+  const clients = useStclawClients()
   return { bootstrap, initialized, clients }
 }
 
 // 兼容性导出别名
-export const useAnybuddyBootstrap = useCulclawBootstrap
+export const useCulclawBootstrap = useStclawBootstrap
+export const useAnybuddyBootstrap = useStclawBootstrap
+

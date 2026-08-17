@@ -2,22 +2,22 @@ import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { HashRouter } from 'react-router-dom'
 import App from './App.js'
-import { createCulclawClients } from './api/clients.js'
+import { createStclawClients } from './api/clients.js'
 import { rendererApi } from './api/bridge.js'
-import { CulclawApiProvider } from './api/context.js'
+import { StclawApiProvider } from './api/context.js'
 import { useAppStore } from './stores/app-store.js'
 import './styles/app.scss'
 
-// 创建 Culclaw 客户端实例
-const clients = createCulclawClients(rendererApi)
+// 创建 STclaw 客户端实例
+const clients = createStclawClients(rendererApi)
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <CulclawApiProvider clients={clients}>
+    <StclawApiProvider clients={clients}>
       <HashRouter>
         <App />
       </HashRouter>
-    </CulclawApiProvider>
+    </StclawApiProvider>
   </React.StrictMode>,
 )
 

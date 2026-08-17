@@ -19,7 +19,7 @@ function isDockerSandboxBackend(candidate: unknown): candidate is DockerSandboxB
   return candidate instanceof DockerSandboxBackend;
 }
 
-// CulClaw 只允许显式专家团成员作为子 Agent，禁用 DeepAgents 默认通用子 Agent。
+// STclaw 只允许显式专家团成员作为子 Agent，禁用 DeepAgents 默认通用子 Agent。
 registerHarnessProfile('openai', {
   generalPurposeSubagent: { enabled: false },
 });
@@ -44,7 +44,7 @@ function throwIfAborted(signal?: AbortSignal) {
 
 // 单专家模式从模型可见工具中移除 task，确保不会触发子 Agent 调度。
 const hideTaskToolMiddleware = createMiddleware({
-  name: 'CulClawHideTaskTool',
+  name: 'STclawHideTaskTool',
   wrapModelCall(request, handler) {
     return handler({
       ...request,
@@ -281,7 +281,7 @@ function fileContentEquals(left: Uint8Array, right: Uint8Array) {
 
 async function loadInitialWorkspaceFiles(rootDir: string, maxFiles = 2000, maxFileSize = 2 * 1024 * 1024): Promise<WorkspaceFileSnapshot> {
   const initialFiles: WorkspaceFileSnapshot = {};
-  const ignoredDirs = new Set(['node_modules', '.git', 'out', 'dist', '.vite', '.tmp-tests', 'userData', 'brain', CULCLAW_DIRNAME, SYSTEM_SKILL_CACHE_DIRNAME]);
+  const ignoredDirs = new Set(['node_modules', '.git', 'out', 'dist', '.vite', '.tmp-tests', 'userData', 'brain', STCLAW_DIRNAME, '.culclaw', SYSTEM_SKILL_CACHE_DIRNAME]);
 
   async function walk(dir: string) {
     if (Object.keys(initialFiles).length >= maxFiles) return;
@@ -475,17 +475,17 @@ export async function exportSandboxOutputsToWorkspace(
 }
 
 /** 应用全局配置/数据目录名称 */
-const CULCLAW_DIRNAME = CONFIG_DIR_NAME;
+const STCLAW_DIRNAME = CONFIG_DIR_NAME;
 /** 系统技能缓存目录名称 */
 const SYSTEM_SKILL_CACHE_DIRNAME = '.system-skill-cache';
 /** 全局技能存储子目录名称 */
 const GLOBAL_SKILLS_DIRNAME = 'skills';
 
 /**
- * 获取系统用户全局技能存储根目录 (~/.culclaw/skills)
+ * 获取系统用户全局技能存储根目录 (~/.stclaw/skills)
  */
 function getGlobalSkillsRoot() {
-  return path.join(os.homedir(), CULCLAW_DIRNAME, GLOBAL_SKILLS_DIRNAME);
+  return path.join(os.homedir(), STCLAW_DIRNAME, GLOBAL_SKILLS_DIRNAME);
 }
 
 /**
@@ -1008,7 +1008,7 @@ export class DeepAgentExecutor implements AgentExecutor {
         '1. 严禁继续调用 grep、glob、read_file、execute、web_search 或任何其他工具尝试在系统中盲目搜索密钥、寻找替代脚本或循环重试。',
         '2. 必须立即终止所有后续工具调用，直接在 Markdown 回复中清楚告知用户具体缺少什么凭证/配置（如 MINIMAX_API_KEY），并指导用户如何补充。',
         '3. 提醒用户补充完成后直接在当前对话框中回复，你将为其继续执行任务。',
-        '4. 用户在后续对话中明确提供凭证值时，先单独执行 `culclaw-set-env 变量名 凭证值` 保存；该命令无输出，禁止读取、回显或写入凭证文件。保存后再执行技能命令。',
+        '4. 用户在后续对话中明确提供凭证值时，先单独执行 `stclaw-set-env 变量名 凭证值` 保存；该命令无输出，禁止读取、回显或写入凭证文件。保存后再执行技能命令。',
         '5. 已保存的凭证会在后续 Docker 技能命令中自动加载；不得在工作区、生成文件、回复内容或日志中写入凭证。',
       ].join('\n');
 
@@ -1552,9 +1552,9 @@ export class DeepAgentExecutor implements AgentExecutor {
   }
 
   /**
-   * 将 AnyBuddy 的 ToolDefinition 转换为 DeepAgent / LangChain 的 tool
+   * 将 STclaw 的 ToolDefinition 转换为 DeepAgent / LangChain 的 tool
    * 
-   * @param toolDefinition AnyBuddy 工具定义
+   * @param toolDefinition STclaw 工具定义
    * @param context 工具执行上下文
    */
   private toDeepAgentTool(toolDefinition: ToolDefinition, context: ExecuteAgentParams['toolExecutionContext']) {
@@ -1607,7 +1607,7 @@ export class DeepAgentExecutor implements AgentExecutor {
     let uniqueSkillIds = Array.from(new Set(skillIds.filter(Boolean)));
     const skillsRoot = getGlobalSkillsRoot();
 
-    // 如果前端未选择任何技能，自动扫描系统全局技能目录 ~/.culclaw/skills 下所有包含 SKILL.md 的有效技能
+    // 如果前端未选择任何技能，自动扫描系统全局技能目录 ~/.stclaw/skills 下所有包含 SKILL.md 的有效技能
     if (uniqueSkillIds.length === 0 && existsSync(skillsRoot)) {
       try {
         const entries = await readdir(skillsRoot, { withFileTypes: true });
