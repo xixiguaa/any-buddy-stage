@@ -267,8 +267,8 @@ export class AgentRuntimeService {
   private buildDeepAgentTools(context: RuntimeContext): ToolDefinition[] {
     const selectedConnectors = new Set(context.task.connectorIds);
     return this.toolRegistry.listTools().filter(tool => {
-      // 联网搜索工具：只要全局开启了网络访问与联网搜索，或任务明确关联了 web-search 连接器，即挂载
-      if (tool.name === 'web_search') {
+      // 联网搜索与网页抓取工具：只要全局开启了网络访问与联网搜索，或任务明确关联了 web-search 连接器，即挂载
+      if (tool.name === 'web_search' || tool.name === 'read_web_page') {
         return (context.settings.networkEnabled && context.settings.webSearchEnabled) || selectedConnectors.has('web-search');
       }
       if (!tool.connectorId) {

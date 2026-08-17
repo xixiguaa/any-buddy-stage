@@ -5,6 +5,7 @@ export function createDefaultSettings(): AppSettings {
   return {
     networkEnabled: false,
     webSearchEnabled: false,
+    jinaApiKey: undefined,
     tavilyApiKey: undefined,
     maxConcurrentRuns: 2,
     sandboxEnabled: true,

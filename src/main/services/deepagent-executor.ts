@@ -493,7 +493,8 @@ function getGlobalSkillsRoot() {
  * 其他工具（包括 ls / read_file / write_file / edit_file / grep / glob / execute / task / write_todos 等）
  * 都是 deepagents 内置，归类为 'internal'。
  */
-const PROJECT_TOOLS = new Set<string>(['web_search']);
+// 项目自定义注册并通过 `tools: [...]` 显式传给 deepagents 的工具白名单
+const PROJECT_TOOLS = new Set<string>(['web_search', 'read_web_page']);
 
 /**
  * 分类工具作用域

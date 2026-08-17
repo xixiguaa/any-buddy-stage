@@ -141,6 +141,27 @@ test('Shell 命令兼容旧工作区路径且允许工具使用临时绝对路�
   ));
 });
 
+test('内置 ls 将虚拟根目录映射到当前 Docker 工作区', async () => {
+  const backend = new DockerSandboxBackend({
+    workspaceName: '武松打虎剧本',
+    workspaceId: 'workspace-ls-root',
+  });
+  const workspaceRoot = backend.getContainerWorkspaceRoot();
+  const commands: string[] = [];
+
+  // BaseSandbox.ls 通过 execute 调用 POSIX find/stat；返回失败结果即可验证目标路径。
+  (backend as any).execute = async (command: string) => {
+    commands.push(command);
+    return { output: 'path is not available', exitCode: 1, truncated: false };
+  };
+
+  await backend.ls('/');
+  await backend.ls('/workspace');
+
+  assert.equal(commands.length, 2);
+  assert.equal(commands.every(command => command.includes(workspaceRoot)), true);
+});
+
 test('uploadFiles maps virtual paths to the Docker workspace before transfer', async () => {
   const backend = new DockerSandboxBackend();
   const backendState = backend as any;
@@ -166,6 +187,68 @@ test('uploadFiles maps virtual paths to the Docker workspace before transfer', a
   const [encodedPath] = inputChunks[0].split('|');
   assert.equal(Buffer.from(encodedPath, 'base64').toString(), '/workspace/孙悟空大闹天宫剧本.md');
   assert.deepEqual(response, [{ path: '/孙悟空大闹天宫剧本.md', error: null }]);
+});
+
+test('downloadFiles keeps DeepAgents large tool result paths at the container root', async () => {
+  const backend = new DockerSandboxBackend({ workspaceName: 'large-tool-result-workspace' });
+  const backendState = backend as any;
+  const inputChunks: string[] = [];
+  const largeToolResultPath = '/large_tool_results/call_00_aquJALanrCQvTwHgCNFv8414.txt';
+  backendState.containerId = 'sandbox-container';
+  backendState.ensureContainer = async () => {};
+  backendState.runDocker = async (_args: string[], writeInput?: (stream: any) => Promise<void>) => {
+    await writeInput?.({
+      destroyed: false,
+      write(chunk: string) {
+        inputChunks.push(chunk);
+        return true;
+      },
+    });
+    const encodedPath = inputChunks[0].trim();
+    return {
+      stdout: `OK|${encodedPath}|${Buffer.from('large tool result').toString('base64')}\n`,
+      stderr: '',
+      exitCode: 0,
+      truncated: false,
+    };
+  };
+
+  const response = await backend.downloadFiles([largeToolResultPath]);
+
+  assert.equal(Buffer.from(inputChunks[0].trim(), 'base64').toString(), largeToolResultPath);
+  assert.deepEqual(response, [{
+    path: largeToolResultPath,
+    content: new Uint8Array(Buffer.from('large tool result')),
+    error: null,
+  }]);
+});
+
+test('uploadFiles keeps DeepAgents large tool result paths at the container root', async () => {
+  const backend = new DockerSandboxBackend({ workspaceName: 'large-tool-result-workspace' });
+  const backendState = backend as any;
+  const inputChunks: string[] = [];
+  const largeToolResultPath = '/large_tool_results/call_00_dZoCw8dMQOaFrPOVLIH62774.txt';
+  backendState.containerId = 'sandbox-container';
+  backendState.ensureContainer = async () => {};
+  backendState.runDocker = async (_args: string[], writeInput?: (stream: any) => Promise<void>) => {
+    await writeInput?.({
+      destroyed: false,
+      write(chunk: string) {
+        inputChunks.push(chunk);
+        return true;
+      },
+    });
+    const [encodedPath] = inputChunks[0].split('|');
+    return { stdout: `OK|${encodedPath}\n`, stderr: '', exitCode: 0, truncated: false };
+  };
+
+  const response = await backend.uploadFiles([
+    [largeToolResultPath, new Uint8Array(Buffer.from('large tool result'))],
+  ]);
+
+  const [encodedPath] = inputChunks[0].split('|');
+  assert.equal(Buffer.from(encodedPath, 'base64').toString(), largeToolResultPath);
+  assert.deepEqual(response, [{ path: largeToolResultPath, error: null }]);
 });
 
 test('global sandbox reuses the fixed stopped container and only stops it on close', async () => {

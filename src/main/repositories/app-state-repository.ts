@@ -392,6 +392,8 @@ export class AppStateRepository {
     const settings: AppSettings = {
       networkEnabled: settingsMap.networkEnabled === 'true',
       webSearchEnabled: settingsMap.webSearchEnabled === 'true',
+      // Jina AI 搜索密钥与兼容历史 Tavily 密钥
+      jinaApiKey: settingsMap.jinaApiKey || undefined,
       tavilyApiKey: settingsMap.tavilyApiKey || undefined,
       maxConcurrentRuns: settingsMap.maxConcurrentRuns ? parseInt(settingsMap.maxConcurrentRuns, 10) : 2,
       defaultWorkspaceId: settingsMap.defaultWorkspaceId || undefined,

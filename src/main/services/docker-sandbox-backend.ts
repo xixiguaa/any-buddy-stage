@@ -72,6 +72,13 @@ const DOCKER_IMAGES_BY_TYPE = {
 } as const;
 /** Docker 沙箱中唯一允许读写用户工作区文件的真实目录。 */
 export const DOCKER_SANDBOX_WORKDIR = '/workspace';
+/**
+ * DeepAgents 固定使用的过大工具结果临时目录。
+ * 当工具返回值超过内部阈值时，DeepAgents 会写入
+ * `/large_tool_results/<sanitizedToolCallId>.txt`，并在对话中只保留该文件引用。
+ * 此目录不是用户工作区产物，不能映射到宿主机或参与运行结束后的产物同步。
+ */
+const DEEPAGENT_LARGE_TOOL_RESULTS_ROOT = '/large_tool_results';
 /** 跨运行保留技能凭证的 Docker 命名卷，不映射到宿主工作区。 */
 const SKILL_ENV_VOLUME_NAME = 'stclaw-skill-env';
 const SKILL_ENV_DIRECTORY = '/run/stclaw/skill-env';
@@ -508,7 +515,42 @@ export class DockerSandboxBackend extends BaseSandbox {
   }
 
   /**
-   * 批量上传文件到容器工作区。
+   * DeepAgents 的内置 ls 会通过 execute() 执行 find/stat。将虚拟路径映射到当前
+   * 容器工作区，避免 ls('/') 意外扫描容器根目录中的 /proc、/sys 等系统目录。
+   */
+  override async ls(dirPath: string) {
+    const containerPath = dirPath === '/'
+      || dirPath === DOCKER_SANDBOX_WORKDIR
+      || dirPath === this.containerWorkdir
+      ? this.containerWorkdir
+      : this.toContainerWorkspacePath(dirPath);
+
+    if (!containerPath) {
+      return {
+        error: `Error: Directory '${dirPath}' is outside the Docker workspace.`,
+      };
+    }
+
+    const result = await super.ls(containerPath);
+    if (result.error || !result.files) {
+      return result;
+    }
+
+    return {
+      files: result.files.flatMap(file => {
+        const virtualPath = this.normalizeWorkspaceVirtualPath(file.path);
+        if (!virtualPath) return [];
+
+        return [{
+          ...file,
+          path: file.is_dir || file.path.endsWith('/') ? `${virtualPath}/` : virtualPath,
+        }];
+      }),
+    };
+  }
+
+  /**
+   * 批量上传用户工作区文件，或写入 DeepAgents 的大工具结果临时文件。
    *
    * 调用方使用虚拟工作区路径（如 /report.md）；本方法统一映射为
    * Docker 真实路径（如 /workspace/report.md），避免误写到容器根目录。
@@ -520,7 +562,10 @@ export class DockerSandboxBackend extends BaseSandbox {
     const candidates: UploadCandidate[] = [];
 
     files.forEach(([filePath, content], index) => {
-      const containerPath = this.toContainerWorkspacePath(filePath);
+      // 仅兼容 DeepAgents 约定的 /large_tool_results/<toolCallId>.txt，
+      // 其余容器根目录路径仍必须拒绝，避免普通文件写入越过工作区边界。
+      const containerPath = normalizeLargeToolResultPath(filePath)
+        ?? this.toContainerWorkspacePath(filePath);
       if (!containerPath) {
         responses[index] = { path: filePath, error: 'invalid_path' };
         return;
@@ -553,7 +598,10 @@ export class DockerSandboxBackend extends BaseSandbox {
     return responses;
   }
 
-  /** 批量下载容器工作区文件，单个文件失败不会中断其他文件。 */
+  /**
+   * 批量下载容器工作区文件，或读取 DeepAgents 的大工具结果临时文件。
+   * 大工具结果只供当前 Agent 继续读取，downloadWorkspaceFiles 不会将其导出到宿主机。
+   */
   async downloadFiles(paths: string[]): Promise<FileDownloadResponse[]> {
     if (paths.length === 0) return [];
 
@@ -561,7 +609,9 @@ export class DockerSandboxBackend extends BaseSandbox {
     const candidates: DownloadCandidate[] = [];
 
     paths.forEach((filePath, index) => {
-      const containerPath = this.toContainerWorkspacePath(filePath);
+      // 与 uploadFiles 保持同一白名单，确保 DeepAgents 保存的大结果可以在后续步骤读取。
+      const containerPath = normalizeLargeToolResultPath(filePath)
+        ?? this.toContainerWorkspacePath(filePath);
       if (!containerPath) {
         responses[index] = { path: filePath, content: null, error: 'invalid_path' };
         return;
@@ -770,6 +820,7 @@ export class DockerSandboxBackend extends BaseSandbox {
     const virtualPath = this.normalizeWorkspaceVirtualPath(filePath);
     return virtualPath ? path.posix.join(this.containerWorkdir, virtualPath.slice(1)) : null;
   }
+
 
   /** 兼容旧的 `/workspace/...` Shell 路径；Shell 命令不再限制绝对路径访问。 */
   private normalizeShellCommand(command: string): string {
@@ -1178,6 +1229,26 @@ function shellQuote(value: string): string {
 
 function isSandboxPath(value: string): boolean {
   return value.startsWith('/') && !value.includes('\0');
+}
+
+/**
+ * 校验 DeepAgents 固定的大工具结果路径。
+ * 仅允许 /large_tool_results/ 下的单个文件在 uploadFiles/downloadFiles 中读写；
+ * 其它容器根目录路径和路径穿越均拒绝，且该目录不参与用户工作区产物导出。
+ */
+function normalizeLargeToolResultPath(filePath: string): string | null {
+  if (!isSandboxPath(filePath) || filePath.startsWith('//') || filePath.includes('\\')) {
+    return null;
+  }
+
+  if (filePath.split('/').some(segment => segment === '..')) {
+    return null;
+  }
+
+  const normalizedPath = path.posix.normalize(filePath);
+  return normalizedPath.startsWith(`${DEEPAGENT_LARGE_TOOL_RESULTS_ROOT}/`)
+    ? normalizedPath
+    : null;
 }
 
 function validatePositiveNumber(value: number, name: string): number {

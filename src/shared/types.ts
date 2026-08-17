@@ -190,7 +190,9 @@ export type TaskRuntimePayload = TaskRuntimeSnapshotPayload | TaskRuntimePatchPa
 export type AppSettings = {
   networkEnabled: boolean
   webSearchEnabled: boolean
-  /** Tavily AI Search API Key，未配置时联网搜索将提示用户添加 */
+  /** Jina AI Search/Reader API Key，未配置时将使用基础免 Key 模式 */
+  jinaApiKey?: string
+  /** 兼容历史配置的 Tavily API Key */
   tavilyApiKey?: string
   maxConcurrentRuns: number
   defaultWorkspaceId?: string

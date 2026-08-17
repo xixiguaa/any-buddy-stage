@@ -16,7 +16,8 @@ export type RuntimeContext = {
   taskExperts?: string[]
 }
 
-export type AgentToolName = 'web_search'
+// 项目拓展工具名称联合类型（包含搜索与单网页抓取）
+export type AgentToolName = 'web_search' | 'read_web_page'
 
 export type AgentToolCall = {
   name: AgentToolName

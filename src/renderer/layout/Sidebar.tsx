@@ -11,7 +11,6 @@ import {
   FolderOutlined,
   DownOutlined,
   RightOutlined,
-  UserOutlined,
   SyncOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
@@ -93,9 +92,9 @@ export default function Sidebar() {
   const [hoveredSpaceTaskId, setHoveredSpaceTaskId] = useState<string | null>(null)
   const [activeTaskPopoverId, setActiveTaskPopoverId] = useState<string | null>(null)
 
-  // 设置弹窗状态
+  // 设置弹窗状态（默认激活系统设置）
   const [showSettingsModal, setShowSettingsModal] = useState(false)
-  const [activeSettingsTab, setActiveSettingsTab] = useState('account')
+  const [activeSettingsTab, setActiveSettingsTab] = useState('system')
 
   // 自定义模型表单状态
   const [newModelName, setNewModelName] = useState('')
@@ -966,7 +965,6 @@ export default function Sidebar() {
           }}>
             <div style={{ fontSize: '12px', fontWeight: 600, color: '#94a3b8', padding: '0 12px 12px 12px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>设置选项</div>
             {[
-              { key: 'account', label: '账户管理', icon: <UserOutlined /> },
               { key: 'system', label: '系统设置', icon: <SettingOutlined /> },
               { key: 'models', label: '模型', icon: <DatabaseOutlined /> },
               { key: 'assistant', label: '助理设置', icon: <SlidersOutlined /> },
@@ -1000,20 +998,6 @@ export default function Sidebar() {
 
           {/* 右侧面板 */}
           <div style={{ flex: 1, padding: '32px', display: 'flex', flexDirection: 'column', overflowY: 'auto', background: '#ffffff' }}>
-            {activeSettingsTab === 'account' && (
-              <div>
-                <h2 style={{ fontSize: '18px', fontWeight: 700, color: '#0f172a', marginBottom: '24px' }}>账户管理</h2>
-                <Card style={{ borderRadius: '12px', background: '#f8fafc', border: '1px solid #e2e8f0' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-                    <Avatar size={64} icon={<UserOutlined />} style={{ backgroundColor: '#6F2BDC' }} />
-                    <div>
-                      <div style={{ fontSize: '16px', fontWeight: 700, color: '#0f172a' }}>本地用户</div>
-                      <div style={{ fontSize: '12px', color: '#94a3b8', marginTop: '4px' }}>本地工作台运行状态：正常</div>
-                    </div>
-                  </div>
-                </Card>
-              </div>
-            )}
 
             {activeSettingsTab === 'system' && settings && (
               <div>
@@ -1022,7 +1006,7 @@ export default function Sidebar() {
                   {/* 允许联网搜索与外部访问统一开关 */}
                   <Form.Item label="允许联网搜索" style={{ marginBottom: settings.webSearchEnabled ? '12px' : '20px' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span style={{ fontSize: '13px', color: '#64748b' }}>当执行复杂研究任务时，允许 Agent 使用 Tavily AI 检索时效信息</span>
+                      <span style={{ fontSize: '13px', color: '#64748b' }}>当执行复杂研究任务时，允许 Agent 使用 Jina AI 检索时效信息</span>
                       <Switch
                         checked={settings.webSearchEnabled}
                         onChange={checked => updateSettings({ networkEnabled: checked, webSearchEnabled: checked })}
@@ -1032,19 +1016,19 @@ export default function Sidebar() {
 
                   {settings.webSearchEnabled && (
                     <div style={{ background: '#f8fafc', padding: '12px 14px', borderRadius: 8, border: '1px solid #e2e8f0', marginBottom: '20px' }}>
-                      <Form.Item label="Tavily API Key" style={{ marginBottom: 0 }}>
+                      <Form.Item label="Jina API Key（可选）" style={{ marginBottom: 0 }}>
                         <Input.Password
-                          placeholder="tvly-xxxxxxxxxxxxxxxxxxxx"
-                          value={settings.tavilyApiKey ?? ''}
-                          onChange={e => updateSettings({ tavilyApiKey: e.target.value.trim() || undefined })}
+                          placeholder="jina_xxxxxxxxxxxxxxxxxxxx"
+                          value={settings.jinaApiKey ?? ''}
+                          onChange={e => updateSettings({ jinaApiKey: e.target.value.trim() || undefined })}
                           style={{ borderRadius: 6, marginBottom: 6 }}
                         />
                         <div style={{ fontSize: '12px', color: '#64748b', lineHeight: '1.6' }}>
-                          Tavily AI 专为 AI Agent 研发，每月提供 1,000 次免费调用（无需信用卡）。可前往{' '}
-                          <a href="https://tavily.com" target="_blank" rel="noreferrer" style={{ color: '#2563eb' }}>
-                            tavily.com
+                          Jina AI 专为大模型深度定制，注册即赠送 1,000 万免费 Tokens（无需信用卡）。可前往{' '}
+                          <a href="https://jina.ai" target="_blank" rel="noreferrer" style={{ color: '#2563eb' }}>
+                            jina.ai
                           </a>{' '}
-                          注册并复制 API Key。若未配置，Agent 发起联网搜索时将提醒添加。
+                          注册并复制 API Key。若留空不填，系统将自动使用基础免 Key 模式（有每分钟速率限制）。
                         </div>
                       </Form.Item>
                     </div>
