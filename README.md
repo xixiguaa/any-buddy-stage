@@ -61,7 +61,7 @@ STclaw 将 Agent 的工作方式与能力边界分开配置，避免将产品意
 
 默认 `read_write` 权限使用本机 Docker CLI。所有默认权限任务共享一个全局容器，并按任务串行复用；每个工作区在容器内使用 `/workspace/<工作区文件夹名>` 独立目录，应用退出时会关闭该容器。`full_access` 使用本地 `LocalShellBackend`，不经过 Docker。
 
-容器需要提供 POSIX shell、`base64`、`dirname`、`mkdir` 和 `tr` 等基础命令。默认不限制本地 Docker 命令执行时长；可通过 `SANDBOX_DOCKER_IMAGE` 指定镜像，通过 `SANDBOX_DOCKER_TIMEOUT_MS` 设置正数毫秒超时或设置为 `0` 关闭超时。`SANDBOX_DOCKER_MAX_OUTPUT_BYTES` 和 `SANDBOX_DOCKER_MAX_TRANSFER_BYTES` 分别控制命令输出上限和文件传输上限。
+容器需要提供 POSIX shell、`base64`、`dirname`、`mkdir` 和 `tr` 等基础命令。Docker 镜像和命令超时时间由代码内置常量控制。`SANDBOX_DOCKER_MAX_OUTPUT_BYTES` 和 `SANDBOX_DOCKER_MAX_TRANSFER_BYTES` 分别控制命令输出上限和文件传输上限。
 
 ### stclaw.ini 配置
 

@@ -15,6 +15,8 @@ export type ExpertPreset = {
   skills: string[]
   isCustom?: boolean
   systemPrompt?: string
+  /** 专家专属初始任务提示语模板 */
+  initialPrompt?: string
   createdAt: string
   updatedAt: string
 }
@@ -103,6 +105,8 @@ export type TaskDraft = {
   selectedExpertIds: string[]
   selectedExpertId?: string
   selectedExpertTeamId?: string
+  /** 任务输入框草稿中暂存的图片列表 (base64 或路径) */
+  attachedImages?: string[]
   updatedAt: string
 }
 

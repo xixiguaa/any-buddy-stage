@@ -15,6 +15,8 @@ export default function NewTaskPage() {
   const saveDraft = useAppStore(state => state.saveDraft)
   const clearDraft = useAppStore(state => state.clearDraft)
   const loadDraft = useAppStore(state => state.loadDraft)
+  const setSummonedExpert = useAppStore(state => state.setSummonedExpert)
+  const setSummonedExpertTeam = useAppStore(state => state.setSummonedExpertTeam)
   const createWorkspaceFromFolderPicker = useAppStore(state => state.createWorkspaceFromFolderPicker)
 
   const defaultWorkspaceId = useMemo(() => params.get('workspace') ?? undefined, [params])
@@ -37,10 +39,10 @@ export default function NewTaskPage() {
       {/* Title Header */}
       <div style={{ textAlign: 'center', marginBottom: '24px' }}>
         <h1 style={{ fontSize: '48px', fontWeight: 800, color: '#0f172a', letterSpacing: '-0.03em', margin: 0 }}>
-          开始创作
+          智能办公，从这里开始
         </h1>
         <div style={{ fontSize: '18px', color: '#64748b', fontWeight: 500, marginTop: '8px' }}>
-          描述你的灵感，AI专家团队为你实现
+          公文撰写、纪要整理、数据分析，只需一键提问
         </div>
       </div>
 
@@ -55,8 +57,8 @@ export default function NewTaskPage() {
           onDraftChange={draft => saveDraft(NEW_TASK_DRAFT_ID, draft)}
           onClearDraft={() => clearDraft(NEW_TASK_DRAFT_ID)}
           onPickWorkspace={() => createWorkspaceFromFolderPicker()}
-          onCreate={async (input, initialMessage) => {
-            const task = await createTask(input, initialMessage)
+          onCreate={async (input, initialMessage, images) => {
+            const task = await createTask(input, initialMessage, images)
             navigate(`/tasks/${task.id}`)
           }}
         />

@@ -1,5 +1,5 @@
 import { Navigate, Route, Routes } from 'react-router-dom'
-import { ConfigProvider } from 'antd'
+import { ConfigProvider, App as AntdApp } from 'antd'
 import AppShell from './layout/AppShell.js'
 import NewTaskPage from './pages/new-task/index.js'
 import TaskDetailPage from './pages/task-detail/index.js'
@@ -63,17 +63,19 @@ export default function App() {
         },
       }}
     >
-      <AppShell>
-        <Routes>
-          <Route path="/" element={<Navigate to="/tasks/new" replace />} />
-          <Route path="/tasks/new" element={<NewTaskPage />} />
-          <Route path="/tasks/:taskId" element={<TaskDetailPage />} />
-          <Route path="/inspiration" element={<InspirationPage />} />
-          <Route path="/experts" element={<ExpertsPage />} />
-          <Route path="/settings" element={<SettingsPage />} />
-          <Route path="*" element={<Navigate to="/tasks/new" replace />} />
-        </Routes>
-      </AppShell>
+      <AntdApp>
+        <AppShell>
+          <Routes>
+            <Route path="/" element={<Navigate to="/tasks/new" replace />} />
+            <Route path="/tasks/new" element={<NewTaskPage />} />
+            <Route path="/tasks/:taskId" element={<TaskDetailPage />} />
+            <Route path="/inspiration" element={<InspirationPage />} />
+            <Route path="/experts" element={<ExpertsPage />} />
+            <Route path="/settings" element={<SettingsPage />} />
+            <Route path="*" element={<Navigate to="/tasks/new" replace />} />
+          </Routes>
+        </AppShell>
+      </AntdApp>
     </ConfigProvider>
   )
 }

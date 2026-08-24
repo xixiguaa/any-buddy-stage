@@ -16,16 +16,8 @@ import { useAppStore } from '../../stores/app-store.js'
 import { createStclawClients } from '../../api/clients.js'
 import { rendererApi } from '../../api/bridge.js'
 import type { ExpertPreset, ExpertTeamPreset } from '../../../shared/types.js'
+import { getExpertInitialPrompt } from '../../../shared/prompts/index.js'
 import ImportSkillModal from '../../components/ImportSkillModal.js'
-
-const SKILL_DESCRIPTIONS: Record<string, string> = {
-  'frontend-design': '前端整体界面排版与视觉设计技能包',
-  'design-taste-frontend': '反模版化、高审美视觉重构高级技能包',
-  'doc-coauthoring': '多人联合文档与文本自动润色校对技能包',
-  'writing-plans': '系统架构分解、步骤计划排期输出技能包',
-  'systematic-debugging': '复杂代码报错精准定位与底层调试技能包',
-  'web-search': '聚合网络多渠道精准搜集与总结要点技能包',
-}
 
 type SingleExpertSourceTask = {
   type: 'single_expert'
@@ -103,10 +95,7 @@ export default function ExpertsPage() {
   const filteredSkills = useMemo(() => {
     if (!skillSearch.trim()) return localSkills
     const query = skillSearch.toLowerCase()
-    return localSkills.filter(name => {
-      const description = SKILL_DESCRIPTIONS[name] ?? ''
-      return name.toLowerCase().includes(query) || description.toLowerCase().includes(query)
-    })
+    return localSkills.filter(name => name.toLowerCase().includes(query))
   }, [localSkills, skillSearch])
 
   const handleStartTask = async (expert: ExpertPreset) => {
@@ -144,6 +133,7 @@ export default function ExpertsPage() {
         navigate(`/tasks/${singleExpertSourceTask.taskId}`, { replace: true })
       } catch (error) {
         Modal.error({
+          centered: true,
           title: '切换专家失败',
           content: error instanceof Error ? error.message : '请稍后重试',
         })
@@ -153,7 +143,7 @@ export default function ExpertsPage() {
 
     setSummonedExpert(expert, { addToRecent: true })
     setSummonedExpertTeam(null)
-    const defaultPrompt = `帮我创建一个 ${expert.name}，擅长 ${expert.description}。我的经验是：[请在此补充您的行业背景与相关经验]`
+    const defaultPrompt = getExpertInitialPrompt(expert)
     await saveDraft('__new_task__', {
       content: defaultPrompt,
       selectedSkillIds: expert.skills,
@@ -168,7 +158,7 @@ export default function ExpertsPage() {
   const handleStartTeamTask = async (team: ExpertTeamPreset) => {
     setSummonedExpertTeam(team)
     setSummonedExpert(null)
-    const defaultPrompt = `帮我通过 ${team.name} 解决问题：[请在此补充您的具体开发与架构需求]`
+    const defaultPrompt = `帮我通过 ${team.name} 解决问题：`
     await saveDraft('__new_task__', {
       content: defaultPrompt,
       selectedSkillIds: [],
@@ -206,11 +196,11 @@ export default function ExpertsPage() {
 
   const handleCreateExpertPrompt = async () => {
     if (!expertName.trim() || !expertDesc.trim()) {
-      Modal.error({ title: '提示', content: '请填写专家名称和定位描述' })
+      Modal.error({ centered: true, title: '提示', content: '请填写专家名称和定位描述' })
       return
     }
     if (expertSkills.length === 0) {
-      Modal.error({ title: '提示', content: '请至少选择一个技能' })
+      Modal.error({ centered: true, title: '提示', content: '请至少选择一个技能' })
       return
     }
     const isEditing = Boolean(editingExpertId)
@@ -222,11 +212,11 @@ export default function ExpertsPage() {
       isCustom: true,
     })
     if (!tempExpert) {
-      Modal.error({ title: '提示', content: isEditing ? '编辑专家失败' : '创建专家失败' })
+      Modal.error({ centered: true, title: '提示', content: isEditing ? '编辑专家失败' : '创建专家失败' })
       return
     }
     if (isEditing) {
-      Modal.success({ title: '保存成功', content: '专家配置已更新' })
+      Modal.success({ centered: true, title: '保存成功', content: '专家配置已更新' })
       resetExpertModal()
       return
     }
@@ -455,14 +445,21 @@ export default function ExpertsPage() {
           </div>
           <Row gutter={[16, 16]}>
             {filteredSkills.map(name => (
-              <Col xs={24} sm={12} key={name}>
-                <Card style={{ borderRadius: 10, border: '1px solid #f1f5f9' }} styles={{ body: { padding: 16 } }}>
-                  <strong style={{ fontSize: '14px', color: '#0f172a', display: 'block', marginBottom: 8 }}>
-                    {name}
-                  </strong>
-                  <p style={{ fontSize: '12px', color: '#64748b', margin: 0, lineHeight: '1.5' }}>
-                    {SKILL_DESCRIPTIONS[name] ?? '本地技能包，目录名即为技能名。'}
-                  </p>
+              <Col xs={24} sm={12} md={8} lg={6} key={name}>
+                <Card
+                  hoverable
+                  style={{ borderRadius: 10, border: '1px solid #f1f5f9', background: '#fafbfc' }}
+                  styles={{ body: { padding: '14px 16px' } }}
+                >
+                  {/* 技能卡片仅展示技能名称，隐藏冗余的 description */}
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <strong style={{ fontSize: '13px', color: '#0f172a', wordBreak: 'break-all' }}>
+                      {name}
+                    </strong>
+                    <Tag color="purple" style={{ margin: 0, fontSize: '11px' }}>
+                      Skill
+                    </Tag>
+                  </div>
                 </Card>
               </Col>
             ))}
@@ -654,27 +651,7 @@ export default function ExpertsPage() {
                       </span>
                     </div>
 
-                    {/* 提示词摘要：使用多行折行引言框 */}
-                    <div
-                      style={{
-                        fontSize: '12px',
-                        color: '#475569',
-                        background: '#f8fafc',
-                        borderLeft: '3px solid #6F2BDC',
-                        padding: '10px 12px',
-                        borderRadius: '0 6px 6px 0',
-                        marginBottom: member.skills && member.skills.length > 0 ? 10 : 0,
-                        lineHeight: '1.6',
-                        wordBreak: 'break-all',
-                        whiteSpace: 'pre-wrap',
-                        overflowWrap: 'anywhere',
-                        maxWidth: '100%',
-                        boxSizing: 'border-box',
-                      }}
-                    >
-                      <strong style={{ color: '#334155' }}>提示词摘要：</strong>
-                      {member.systemPrompt}
-                    </div>
+                    {/* 按要求隐藏提示词摘要，不暴露内部提示词 */}
 
                     {/* 具备技能 (不用 Tag，改用原生轻量徽章) */}
                     {member.skills && member.skills.length > 0 && (
@@ -797,30 +774,7 @@ export default function ExpertsPage() {
               </div>
             </div>
 
-            {/* 系统提示词（若存在） */}
-            {viewingExpert.systemPrompt && (
-              <div style={{ maxWidth: '100%', boxSizing: 'border-box' }}>
-                <div style={{ fontSize: '13px', fontWeight: 600, color: '#475569', marginBottom: 6 }}>系统提示词 (System Prompt)</div>
-                <div
-                  style={{
-                    fontSize: '12px',
-                    color: '#475569',
-                    background: '#f8fafc',
-                    borderLeft: '3px solid #6F2BDC',
-                    padding: '10px 12px',
-                    borderRadius: '0 6px 6px 0',
-                    lineHeight: '1.6',
-                    wordBreak: 'break-all',
-                    whiteSpace: 'pre-wrap',
-                    overflowWrap: 'anywhere',
-                    maxWidth: '100%',
-                    boxSizing: 'border-box',
-                  }}
-                >
-                  {viewingExpert.systemPrompt}
-                </div>
-              </div>
-            )}
+            {/* 按要求隐藏系统提示词展示，不暴露内部提示词 */}
           </div>
         )}
       </Modal>

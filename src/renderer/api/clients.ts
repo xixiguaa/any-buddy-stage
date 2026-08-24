@@ -91,6 +91,11 @@ class WorkspaceClient {
     return this.api.workspace.pickFolder()
   }
 
+  /** 调起原生图片文件选择框 */
+  pickImages() {
+    return this.api.workspace.pickImages()
+  }
+
   remove(workspaceId: string) {
     return this.api.workspace.remove(workspaceId)
   }

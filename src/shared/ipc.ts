@@ -77,6 +77,7 @@ export const IPC_CHANNELS = {
   workspacesList: 'workspace:list',
   workspacesCreateFromPath: 'workspace:create-from-path',
   workspacesPickFolder: 'workspace:pick-folder',
+  workspacesPickImages: 'workspace:pick-images',
   workspacesRemove: 'workspace:remove',
   workspacesOpenFolder: 'workspace:open-folder',
   workspacesListTasks: 'workspace:list-tasks',
@@ -138,6 +139,8 @@ export type StclawApi = {
     list(): Promise<IpcResult<WorkspaceSummary[]>>
     createFromPath(input: CreateWorkspaceInput): Promise<IpcResult<Workspace>>
     pickFolder(): Promise<IpcResult<string | null>>
+    /** 弹出原生系统对话框选择多张图片文件 */
+    pickImages(): Promise<IpcResult<string[] | null>>
     remove(workspaceId: string): Promise<IpcResult<void>>
     openFolder(workspaceId: string): Promise<IpcResult<void>>
     listTasks(workspaceId: string, filter?: TaskFilter): Promise<IpcResult<TaskSummary[]>>

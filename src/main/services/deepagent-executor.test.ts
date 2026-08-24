@@ -9,10 +9,31 @@ import {
   describeSkillConfigurationIssue,
   exportSandboxOutputsToWorkspace,
   isSuccessfulVideoGenerationResult,
+  normalizeGatewayImageContent,
   normalizeSandboxOutputPaths,
   requiresVideoGeneration,
   stripThinkingContent,
 } from './deepagent-executor.js';
+
+test('图片内容块转换为 OpenAI 兼容网关接受的 image_url 格式', () => {
+  assert.deepEqual(normalizeGatewayImageContent([
+    { type: 'image', url: 'https://example.test/slide.png' },
+    { type: 'image', mimeType: 'image/svg+xml', data: 'PHN2Zy8+' },
+  ]), [
+    { type: 'image_url', image_url: { url: 'https://example.test/slide.png' } },
+    { type: 'image_url', image_url: { url: 'data:image/svg+xml;base64,PHN2Zy8+' } },
+  ]);
+});
+
+test('不完整图片内容块降级为文本，避免发送网关不支持的 image 类型', () => {
+  assert.deepEqual(normalizeGatewayImageContent([
+    { type: 'image' },
+    { type: 'text', text: '保留文本' },
+  ]), [
+    { type: 'text', text: '[图片内容不可用，已忽略]' },
+    { type: 'text', text: '保留文本' },
+  ]);
+});
 
 test('video generation requires a selected video skill and an execution intent', () => {
   assert.equal(requiresVideoGeneration('帮我生成一个视频', ['jimeng-video']), true);

@@ -223,6 +223,16 @@ export function registerIpcHandlers(appService: AppService) {
     }
   })
 
+  ipcMain.handle(IPC_CHANNELS.workspacesPickImages, async () => {
+    try {
+      // 调起系统原生对话框，允许用户选择多张图片文件
+      const paths = await appService.pickImageFiles()
+      return ok(paths)
+    } catch (error) {
+      return fail(error)
+    }
+  })
+
   ipcMain.handle(IPC_CHANNELS.workspacesRemove, async (_event, workspaceId: string) => {
     try {
       // 标记删除后再中止关联运行，避免运行收尾时将产物回写。
@@ -474,7 +484,7 @@ export function registerIpcHandlers(appService: AppService) {
     }
   })
 
-  /* 列出本地配置与全局 ~/.stclaw/skills 下的可用技能 */
+  /* 列出本地配置与全局 ~/.stclaw/skills 下的可用技能名称 */
   ipcMain.handle(IPC_CHANNELS.configListSkills, async () => {
     try {
       return ok(await listLocalSkills())

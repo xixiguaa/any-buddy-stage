@@ -78,6 +78,16 @@ export default function Sidebar() {
   const saveCustomModels = useAppStore(state => state.saveCustomModels)
   const updateSettings = useAppStore(state => state.updateSettings)
   const deleteTask = useAppStore(state => state.deleteTask)
+  const clearDraft = useAppStore(state => state.clearDraft)
+  const setSummonedExpert = useAppStore(state => state.setSummonedExpert)
+  const setSummonedExpertTeam = useAppStore(state => state.setSummonedExpertTeam)
+
+  // 路由跳转时清理新建任务草稿与全局专家选择
+  const handleNavClick = () => {
+    void clearDraft('__new_task__')
+    setSummonedExpert(null)
+    setSummonedExpertTeam(null)
+  }
 
   const [showSearchModal, setShowSearchModal] = useState(false)
   const [showFilterPopover, setShowFilterPopover] = useState(false)
@@ -162,6 +172,7 @@ export default function Sidebar() {
       setActiveSettingsTab('system')
     } else if (info.key === 'update') {
       Modal.info({
+        centered: true,
         title: '检查更新',
         content: '当前已是最新版本 v1.1.5',
       })
@@ -180,6 +191,7 @@ export default function Sidebar() {
   // 删除任务处理逻辑
   const handleDeleteTask = (task: typeof tasks[number]) => {
     Modal.confirm({
+      centered: true,
       title: '删除任务',
       content: `确定要删除任务 "${task.title}" 吗？此操作不可逆。`,
       okText: '确定',
@@ -198,6 +210,7 @@ export default function Sidebar() {
   const handleOpenTaskWorkspaceFolder = async (task: TaskSummary) => {
     if (!task.primaryWorkspaceId) {
       Modal.warning({
+        centered: true,
         title: '无法打开文件夹',
         content: '该任务尚未绑定主工作区。',
       })
@@ -208,6 +221,7 @@ export default function Sidebar() {
     const result = await clients.workspace.openFolder(task.primaryWorkspaceId)
     if (!result.ok) {
       Modal.error({
+        centered: true,
         title: '无法打开文件夹',
         content: result.error.message || '工作区文件夹可能已被删除或移动。',
       })
@@ -480,6 +494,7 @@ export default function Sidebar() {
           <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginBottom: '20px' }}>
             <NavLink
               to="/tasks/new"
+              onClick={handleNavClick}
               className={({ isActive }) => `sidebar-nav-item ${isActive && location.pathname === '/tasks/new' ? 'active' : ''}`}
               style={({ isActive }) => ({
                 display: 'flex',
@@ -494,9 +509,11 @@ export default function Sidebar() {
               })}
             >
               <PlusOutlined style={{ fontSize: '14px' }} />
-              {!collapsed && <span>开始创作</span>}
+              {!collapsed && <span>新建任务</span>}
             </NavLink>
 
+            {/* 灵感广场导航项：暂时隐藏前端展示，保留路由与业务逻辑 */}
+            {/*
             <NavLink
               to="/inspiration"
               className={({ isActive }) => `sidebar-nav-item ${isActive ? 'active' : ''}`}
@@ -515,9 +532,11 @@ export default function Sidebar() {
               <Sparkles size={16} />
               {!collapsed && <span>灵感广场</span>}
             </NavLink>
+            */}
 
             <NavLink
               to="/experts"
+              onClick={handleNavClick}
               className={({ isActive }) => `sidebar-nav-item ${isActive ? 'active' : ''}`}
               style={({ isActive }) => ({
                 display: 'flex',
@@ -532,7 +551,7 @@ export default function Sidebar() {
               })}
             >
               <Award size={16} />
-              {!collapsed && <span>创作资源</span>}
+              {!collapsed && <span>专家</span>}
             </NavLink>
           </div>
 
@@ -576,6 +595,7 @@ export default function Sidebar() {
                         <NavLink
                           key={task.id}
                           to={`/tasks/${task.id}`}
+                          onClick={handleNavClick}
                           onMouseEnter={() => setHoveredTopTaskId(task.id)}
                           onMouseLeave={() => setHoveredTopTaskId(null)}
                           className={() => `sidebar-nav-item ${isTopTaskActive ? 'active' : ''}`}
@@ -693,6 +713,7 @@ export default function Sidebar() {
                                           const res = await clients.workspace.openFolder(workspace.id)
                                           if (!res.ok) {
                                             Modal.error({
+                                              centered: true,
                                               title: '无法打开文件夹',
                                               content: res.error.message || '文件夹可能已被删除或移动。',
                                               okText: '好的'
@@ -712,6 +733,7 @@ export default function Sidebar() {
                                           e.stopPropagation()
                                           setActiveWorkspacePopoverId(null)
                                           Modal.confirm({
+                                            centered: true,
                                             title: '移除工作空间',
                                             content: `确定要从列表中移除空间 "${workspace.name}" 吗？`,
                                             okText: '确认',
@@ -776,6 +798,7 @@ export default function Sidebar() {
                                   <NavLink
                                     key={task.id}
                                     to={`/tasks/${task.id}?from=space`}
+                                    onClick={handleNavClick}
                                     onMouseEnter={() => setHoveredSpaceTaskId(task.id)}
                                     onMouseLeave={() => setHoveredSpaceTaskId(null)}
                                     className={() => `workspace-task-link ${isSpaceTaskActive ? 'is-active' : ''}`}
@@ -888,6 +911,7 @@ export default function Sidebar() {
         title="Search tasks"
         width={560}
         centered
+        destroyOnClose
         styles={{ body: { padding: '8px 0' } }}
       >
         <div style={{ padding: '0 16px 12px 16px' }}>
@@ -950,6 +974,7 @@ export default function Sidebar() {
         footer={null}
         width={820}
         centered
+        destroyOnClose
         styles={{ body: { padding: 0 } }}
       >
         <div style={{ display: 'flex', height: '560px', borderRadius: '12px', overflow: 'hidden' }}>

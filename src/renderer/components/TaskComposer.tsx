@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useCallback } from 'react'
 import { createStclawClients } from '../api/clients.js'
 import { rendererApi } from '../api/bridge.js'
-import { Input, Select, Button, Space, Divider, Checkbox, Tooltip, Modal, Tag } from 'antd'
+import { Input, Select, Button, Space, Divider, Checkbox, Tooltip, Modal, Tag, Image, Badge } from 'antd'
 import {
   PlusOutlined,
   SendOutlined,
@@ -17,8 +17,12 @@ import {
   TeamOutlined,
   ThunderboltOutlined,
   EditOutlined,
+  PictureOutlined,
+  PaperClipOutlined,
+  CloseCircleFilled,
 } from '@ant-design/icons'
 import type { CreateTaskInput, ExpertPreset, ModelApiMode, ModelConfig, TaskDraft, WorkspaceSummary } from '../../shared/types.js'
+import { getExpertInitialPrompt, isExpertInitialPrompt } from '../../shared/prompts/index.js'
 import { DEFAULT_WORKSPACE_LABEL } from '../../shared/constants.js'
 import { useAppStore } from '../stores/app-store.js'
 import { useNavigate } from 'react-router-dom'
@@ -136,7 +140,7 @@ export default function TaskComposer({
   manageExpertsSourceTask,
 }: {
   workspaces: WorkspaceSummary[]
-  onCreate?: (input: CreateTaskInput, initialMessage: string) => Promise<void>
+  onCreate?: (input: CreateTaskInput, initialMessage: string, images?: string[]) => Promise<void>
   onSend?: (content: string, options: {
     mode: CreateTaskInput['mode']
     modelId: string
@@ -146,6 +150,8 @@ export default function TaskComposer({
     expertIds: string[]
     activeExpertId?: string
     activeExpertTeamId?: string
+    /** 用户上传附带的图片 Base64 / URL 数组 */
+    images?: string[]
   }) => Promise<void>
   defaultWorkspaceId?: string
   defaultMode?: CreateTaskInput['mode']
@@ -200,6 +206,89 @@ export default function TaskComposer({
   }
   const [permissionMode, setPermissionMode] = useState<'read_write' | 'full_access'>(() => normalizePermissionMode(defaultPermissionMode))
   const [busy, setBusy] = useState(false)
+
+  /* 发送框附带的图片 Base64 列表 */
+  const [attachedImages, setAttachedImages] = useState<string[]>(draft?.attachedImages ?? [])
+  const fileInputRef = useRef<HTMLInputElement>(null)
+
+  /* 处理新上传/选择的图片文件列表，读取为 Base64 Data URL */
+  const handleFilesAdded = useCallback(async (files: FileList | File[]) => {
+    const imageFiles = Array.from(files).filter(f => f.type.startsWith('image/'))
+    if (imageFiles.length === 0) return
+
+    const readPromises = imageFiles.map(file => {
+      return new Promise<string>((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(reader.result as string)
+        reader.onerror = reject
+        reader.readAsDataURL(file)
+      })
+    })
+
+    try {
+      const base64List = await Promise.all(readPromises)
+      setAttachedImages(prev => [...prev, ...base64List])
+    } catch {
+      Modal.error({ centered: true, title: '读取图片失败', content: '无法读取所选图片文件。' })
+    }
+  }, [])
+
+  /* 隐藏 HTML 文件选择框变更事件处理 */
+  const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files && e.target.files.length > 0) {
+      void handleFilesAdded(e.target.files)
+      e.target.value = ''
+    }
+  }
+
+  /* 剪贴板粘贴图片处理 */
+  const handlePaste = useCallback((e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (e.clipboardData.files && e.clipboardData.files.length > 0) {
+      const imageFiles = Array.from(e.clipboardData.files).filter(f => f.type.startsWith('image/'))
+      if (imageFiles.length > 0) {
+        void handleFilesAdded(imageFiles)
+      }
+    }
+  }, [handleFilesAdded])
+
+  /* 拖拽图片放置处理 */
+  const handleDrop = useCallback((e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault()
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      void handleFilesAdded(e.dataTransfer.files)
+    }
+  }, [handleFilesAdded])
+
+  const handleDragOver = useCallback((e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault()
+  }, [])
+
+  /* 触发图片选择（优先调用 Electron 原生图片选择对话框，失败则降级为 HTML input） */
+  const handleTriggerImagePick = async () => {
+    try {
+      const clients = createStclawClients(rendererApi)
+      const result = await clients.workspace.pickImages()
+      if (result.ok && result.data && result.data.length > 0) {
+        const readPromises = result.data.map(async (filePath) => {
+          const ext = filePath.split('.').pop()?.toLowerCase() || 'png'
+          const mimeType = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'gif' ? 'image/gif' : ext === 'webp' ? 'image/webp' : ext === 'svg' ? 'image/svg+xml' : 'image/png'
+          const readRes = await clients.workspace.readFile(filePath, 'base64')
+          if (readRes.ok) {
+            return `data:${mimeType};base64,${readRes.data}`
+          }
+          return null
+        })
+        const base64List = (await Promise.all(readPromises)).filter((item): item is string => Boolean(item))
+        if (base64List.length > 0) {
+          setAttachedImages(prev => [...prev, ...base64List])
+        }
+        return
+      }
+    } catch {
+      // 降级触发隐藏文件选择框
+    }
+    fileInputRef.current?.click()
+  }
 
   const hasAppliedInspirationRef = useRef(false)
 
@@ -342,12 +431,17 @@ export default function TaskComposer({
   const summonedExpertTeam = useMemo(() => expertTeams.find(team => team.id === activeExpertTeamId), [activeExpertTeamId, expertTeams])
   const expertSelected = Boolean(summonedExpert)
 
+  // 应用专家选择并同步挂载技能与初始提示词
   function applyExpertSelection(expert: ExpertPreset | null) {
     if (!expert) {
       setActiveExpertId(undefined)
       setSkills('')
       if (onCreate) {
-        if (summonedExpert && message.trim() === `帮我创建一个 ${summonedExpert.name}，擅长 ${summonedExpert.description}。`) {
+        // 如果当前输入框内容是某位专家的默认 initialPrompt，清空输入框
+        const isCurrentInitialPrompt = summonedExpert
+          ? isExpertInitialPrompt(message, summonedExpert)
+          : experts.some(e => isExpertInitialPrompt(message, e))
+        if (isCurrentInitialPrompt) {
           setMessage('')
         }
       }
@@ -358,22 +452,25 @@ export default function TaskComposer({
     setActiveExpertTeamId(undefined)
     setSkills(expert.skills.join(', '))
     if (onCreate) {
-      setMessage(`帮我创建一个 ${expert.name}，擅长 ${expert.description}。`)
+      // 在新建任务模式下，如果输入框为空或者为已有专家的初始 Prompt，自动填充选定专家的 initialPrompt
+      const canOverwriteMessage =
+        !message.trim() ||
+        (summonedExpert ? isExpertInitialPrompt(message, summonedExpert) : false) ||
+        experts.some(e => isExpertInitialPrompt(message, e))
+
+      if (canOverwriteMessage) {
+        setMessage(getExpertInitialPrompt(expert))
+      }
     }
   }
 
+  // 切换专家选中状态
   function toggleExpertSelection(expert: ExpertPreset) {
-    setActiveExpertId(prev => {
-      const next = prev === expert.id ? undefined : expert.id
-      if (!next) {
-        setSkills('')
-        return undefined
-      }
-
-      setActiveExpertTeamId(undefined)
-      setSkills(expert.skills.join(', '))
-      return next
-    })
+    if (activeExpertId === expert.id) {
+      applyExpertSelection(null)
+    } else {
+      applyExpertSelection(expert)
+    }
   }
 
   function closeExpertPopovers() {
@@ -412,6 +509,9 @@ export default function TaskComposer({
     setConnectors(nextConnectors)
     setActiveExpertId(draft.selectedExpertId ?? draft.selectedExpertIds?.[0])
     setActiveExpertTeamId(draft.selectedExpertTeamId)
+    if (draft.attachedImages) {
+      setAttachedImages(draft.attachedImages)
+    }
   }, [draft?.taskId, draft?.updatedAt])
 
   useEffect(() => {
@@ -420,7 +520,10 @@ export default function TaskComposer({
     setActiveExpertTeamId(defaultActiveExpertTeamId)
     setSkills(defaultSkillIdsStr)
     setConnectors(defaultConnectorIdsStr)
-  }, [defaultActiveExpertId, defaultActiveExpertTeamId, defaultSkillIdsStr, defaultConnectorIdsStr, draft])
+    if (onCreate && !hasAppliedInspirationRef.current) {
+      setMessage('')
+    }
+  }, [defaultActiveExpertId, defaultActiveExpertTeamId, defaultSkillIdsStr, defaultConnectorIdsStr, draft, onCreate])
 
   useEffect(() => {
     onDraftChangeRef.current?.({
@@ -431,8 +534,9 @@ export default function TaskComposer({
       selectedExpertIds: activeExpertId ? [activeExpertId] : [],
       selectedExpertId: activeExpertId,
       selectedExpertTeamId: activeExpertTeamId,
+      attachedImages,
     })
-  }, [activeExpertId, activeExpertTeamId, mode, selectedConnectorsList, message, selectedSkillsList])
+  }, [activeExpertId, activeExpertTeamId, mode, selectedConnectorsList, message, selectedSkillsList, attachedImages])
 
   async function handlePickWorkspace() {
     const workspace = await onPickWorkspace?.()
@@ -444,9 +548,9 @@ export default function TaskComposer({
 
   async function handleSubmit() {
     const initialMessage = message.trim()
-    if (!initialMessage) return
+    if (!initialMessage && attachedImages.length === 0) return
     if (!modelId) {
-      Modal.warning({ title: '请选择模型', content: '当前没有可用模型，请先添加或启用一个模型配置。' })
+      Modal.warning({ centered: true, title: '请选择模型', content: '当前没有可用模型，请先添加或启用一个模型配置。' })
       setShowModelPopover(true)
       return
     }
@@ -462,9 +566,10 @@ export default function TaskComposer({
           expertIds: activeExpertId ? [activeExpertId] : [],
           activeExpertId,
           activeExpertTeamId,
+          images: attachedImages,
         })
       } else if (onCreate) {
-        const taskTitle = initialMessage.split('\n')[0]?.trim().slice(0, 50) || '新任务'
+        const taskTitle = initialMessage.split('\n')[0]?.trim().slice(0, 50) || (attachedImages.length > 0 ? '图片分析任务' : '新任务')
         await onCreate(
           {
             title: taskTitle,
@@ -480,12 +585,15 @@ export default function TaskComposer({
             activeExpertTeamId,
           },
           initialMessage,
+          attachedImages,
         )
       }
       await onClearDraft?.()
       setMessage('')
+      setAttachedImages([])
     } catch (error) {
       Modal.error({
+        centered: true,
         title: onSend ? '发送失败' : '创建任务失败',
         content: error instanceof Error ? error.message : '发生未知错误，请查看控制台日志。',
       })
@@ -501,6 +609,7 @@ export default function TaskComposer({
       await onStop()
     } catch (error) {
       Modal.error({
+        centered: true,
         title: '停止失败',
         content: error instanceof Error ? error.message : '停止任务时发生未知错误。',
       })
@@ -535,6 +644,7 @@ export default function TaskComposer({
 
   const handleRemoveCustomModel = async (nameToRemove: string) => {
     Modal.confirm({
+      centered: true,
       title: '删除模型',
       content: `确定要删除自定义模型 "${nameToRemove}" 吗？`,
       okText: '确定',
@@ -546,18 +656,18 @@ export default function TaskComposer({
         if (modelId === nameToRemove) {
           setModelId(updated.find(model => model.enabled)?.id ?? updated[0]?.id ?? '')
         }
-        Modal.success({ title: '删除成功', content: '自定义模型已删除' })
+        Modal.success({ centered: true, title: '删除成功', content: '自定义模型已删除' })
       }
     })
   }
 
   const handleAddLocalModel = async () => {
     if (!newModelEndpoint.trim()) {
-      Modal.error({ title: '添加失败', content: '接口地址不能为空' })
+      Modal.error({ centered: true, title: '添加失败', content: '接口地址不能为空' })
       return
     }
     if (!selectedModelId.trim()) {
-      Modal.error({ title: '添加失败', content: '模型型号不能为空' })
+      Modal.error({ centered: true, title: '添加失败', content: '模型型号不能为空' })
       return
     }
     const now = new Date().toISOString()
@@ -587,7 +697,7 @@ export default function TaskComposer({
     setSelectedModelId('')
     setNewModelApiMode('auto')
     setAddingModel(false)
-    Modal.success({ title: '保存成功', content: '自定义模型已添加' })
+    Modal.success({ centered: true, title: '保存成功', content: '自定义模型已添加' })
   }
 
   const requestPermissionChange = (nextPermissionMode: typeof permissionMode) => {
@@ -606,12 +716,19 @@ export default function TaskComposer({
   }, [wsSearch, workspaceOptions])
 
   return (
-    /* 采用符合视觉设计的卡片容器样式 */
-    <div className="task-composer-card" style={{
-      display: 'flex',
-      flexDirection: 'column',
-      gap: '12px'
-    }}>
+    /* 采用符合视觉设计的卡片容器样式，支持拖拽图片上传 */
+    <div
+      className="task-composer-card"
+      onDrop={handleDrop}
+      onDragOver={handleDragOver}
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '12px'
+      }}
+    >
+      {/* 隐藏的图片文件选择 input 节点 */}
+      <input type="file" ref={fileInputRef} accept="image/*" multiple style={{ display: 'none' }} onChange={handleFileInputChange} />
       {/* Summoned Expert / Expert Team Tag Badge */}
       {(summonedExpert || summonedExpertTeam) && (
         <div style={{
@@ -628,7 +745,7 @@ export default function TaskComposer({
             <Tag
               closable
               onClose={() => {
-                setActiveExpertId(undefined)
+                applyExpertSelection(null)
               }}
               color="purple"
               icon={<ThunderboltOutlined />}
@@ -641,6 +758,10 @@ export default function TaskComposer({
             <Tag
               closable
               onClose={() => {
+                const teamPrompt = `帮我通过 ${summonedExpertTeam.name} 解决问题：`
+                if (onCreate && message.trim() === teamPrompt.trim()) {
+                  setMessage('')
+                }
                 setActiveExpertTeamId(undefined)
               }}
               color="purple"
@@ -693,6 +814,49 @@ export default function TaskComposer({
         </div>
       )}
 
+      {/* 已选图片缩略图预览列表 */}
+      {attachedImages.length > 0 && (
+        <div style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          gap: '8px',
+          padding: '8px 12px',
+          background: '#ffffff',
+          borderRadius: '8px',
+          border: '1px solid #f1f5f9'
+        }}>
+          <Image.PreviewGroup>
+            {attachedImages.map((imgUrl, index) => (
+              <div key={index} style={{ position: 'relative', width: '64px', height: '64px', borderRadius: '8px', flexShrink: 0 }}>
+                <Image
+                  src={imgUrl}
+                  width={64}
+                  height={64}
+                  style={{ objectFit: 'cover', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+                />
+                <CloseCircleFilled
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setAttachedImages(prev => prev.filter((_, i) => i !== index))
+                  }}
+                  style={{
+                    position: 'absolute',
+                    top: '-6px',
+                    right: '-6px',
+                    fontSize: '16px',
+                    color: '#ef4444',
+                    background: '#ffffff',
+                    borderRadius: '50%',
+                    cursor: 'pointer',
+                    zIndex: 10,
+                  }}
+                />
+              </div>
+            ))}
+          </Image.PreviewGroup>
+        </div>
+      )}
+
       {/* 主文本域输入栏，使用 task-composer-textarea 自定义类防止禁用时文字变黑和背景变灰 */}
       <Input.TextArea
         rows={5}
@@ -700,7 +864,8 @@ export default function TaskComposer({
         disabled={busy}
         onChange={event => setMessage(event.target.value)}
         onKeyDown={handleKeyDown}
-        placeholder={onSend ? "描述后续步骤或要求 Agent 继续执行..." : "描述你的创作需求，例如：我想创作一个关于环保主题的短视频脚本，时长30秒左右，面向年轻人群，风格轻松幽默..."}
+        onPaste={handlePaste}
+        placeholder={onSend ? "描述后续步骤或要求 Agent 继续执行..." : "描述你的任务，例如:撰写一封周报邮件"}
         variant="borderless"
         className="task-composer-textarea"
       />
@@ -853,7 +1018,8 @@ export default function TaskComposer({
                             sub: exp.description || '已包含专家',
                             avatar: getExpertAvatar(exp.name),
                             skills: exp.skills || [],
-                            desc: exp.description || ''
+                            desc: exp.description || '',
+                            raw: exp,
                           }))
 
                           if (list.length === 0) {
@@ -871,14 +1037,7 @@ export default function TaskComposer({
                               <div
                                 key={exp.id}
                                 onClick={() => {
-                                  toggleExpertSelection({
-                                    id: exp.id,
-                                    name: exp.name,
-                                    description: exp.desc,
-                                    skills: exp.skills,
-                                    createdAt: new Date().toISOString(),
-                                    updatedAt: new Date().toISOString(),
-                                  })
+                                  toggleExpertSelection(exp.raw)
                                   setShowRecentExperts(false)
                                 }}
                                 onMouseEnter={() => setHoveredItem(exp.name)}
@@ -1262,10 +1421,32 @@ export default function TaskComposer({
               🛡️ 权限: {permissionMode === 'full_access' ? '完全访问' : '默认'}
             </Button>
           </CustomPopover>
+
+          {/* 📷 图片上传按钮已移至右侧操作区 */}
         </Space>
 
-        {/* 右侧发送/创建任务按钮，使用 task-composer-send-btn 类名，确保禁用状态下保持浅紫背景与紫色图标，不出现黑色文字/图标 */}
-        <Space size={8}>
+        {/* 右侧操作区：附件/图片上传图标按钮 + 发送/创建任务按钮 */}
+        <Space size={8} align="center">
+          {/* 📎 附件/图片上传按钮 */}
+          <Tooltip title={attachedImages.length > 0 ? `已添加 ${attachedImages.length} 张图片，点击继续添加` : '添加图片'}>
+            <Badge count={attachedImages.length} size="small" offset={[-2, 2]}>
+              <Button
+                type="text"
+                shape="circle"
+                icon={<PaperClipOutlined style={{ fontSize: '16px', color: attachedImages.length > 0 ? '#6F2BDC' : '#64748b' }} />}
+                onClick={handleTriggerImagePick}
+                disabled={busy}
+                aria-label="添加图片"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  background: attachedImages.length > 0 ? 'rgba(111, 43, 220, 0.08)' : 'transparent',
+                }}
+              />
+            </Badge>
+          </Tooltip>
+
           {isResponding && onStop ? (
             <Tooltip title="停止回答">
               <Button
@@ -1284,7 +1465,7 @@ export default function TaskComposer({
               shape="round"
               icon={<SendOutlined />}
               onClick={handleSubmit}
-              disabled={busy || !message.trim()}
+              disabled={busy || (!message.trim() && attachedImages.length === 0)}
               className="task-composer-send-btn"
             >
               {buttonLabel || (onSend ? '发送' : '创建任务')}

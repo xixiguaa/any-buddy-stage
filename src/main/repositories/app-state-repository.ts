@@ -133,6 +133,7 @@ export class AppStateRepository {
         skills TEXT NOT NULL,
         isCustom INTEGER NOT NULL DEFAULT 0,
         systemPrompt TEXT,
+        initialPrompt TEXT,
         createdAt TEXT NOT NULL,
         updatedAt TEXT NOT NULL
       );
@@ -229,6 +230,11 @@ export class AppStateRepository {
     }
     if (!draftColumns.some(column => column.name === 'selectedExpertTeamId')) {
       db.prepare('ALTER TABLE drafts ADD COLUMN selectedExpertTeamId TEXT').run()
+    }
+
+    const expertColumns = db.prepare('PRAGMA table_info(experts)').all() as Array<{ name: string }>
+    if (!expertColumns.some(column => column.name === 'initialPrompt')) {
+      db.prepare('ALTER TABLE experts ADD COLUMN initialPrompt TEXT').run()
     }
 
     // Check if the database has any tasks or workspaces, if not, seed with initial state
@@ -366,6 +372,7 @@ export class AppStateRepository {
       skills: JSON.parse(row.skills),
       isCustom: Boolean(row.isCustom),
       systemPrompt: row.systemPrompt || undefined,
+      initialPrompt: row.initialPrompt || undefined,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
     }))
@@ -644,8 +651,8 @@ export class AppStateRepository {
       }
 
       const insertExpert = db.prepare(`
-        INSERT INTO experts (id, name, description, skills, isCustom, systemPrompt, createdAt, updatedAt)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO experts (id, name, description, skills, isCustom, systemPrompt, initialPrompt, createdAt, updatedAt)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       for (const expert of s.experts) {
         insertExpert.run(
@@ -655,6 +662,7 @@ export class AppStateRepository {
           JSON.stringify(expert.skills),
           expert.isCustom ? 1 : 0,
           expert.systemPrompt || null,
+          expert.initialPrompt || null,
           expert.createdAt,
           expert.updatedAt,
         )

@@ -17,6 +17,7 @@ import {
   Check,
   Copy,
 } from 'lucide-react'
+import { Image as AntdImage } from 'antd'
 import type { Message } from '../../../shared/types.js'
 import { useAppStore } from '../../stores/app-store.js'
 import { getStreamingEntriesForTask, sortTimelineMessages } from '../../stores/task-runtime-view.js'
@@ -621,7 +622,25 @@ const MessageItem = memo(function MessageItem({
         }}
       >
         {isUser ? (
-          <div style={{ whiteSpace: 'pre-wrap' }}>{displayContent}</div>
+          <div>
+            {/* 用户消息中若附带图片，渲染图片画廊与大图预览 */}
+            {Array.isArray(message.metadata?.images) && message.metadata.images.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: displayContent ? '8px' : '0' }}>
+                <AntdImage.PreviewGroup>
+                  {(message.metadata.images as string[]).map((imgUrl, i) => (
+                    <AntdImage
+                      key={i}
+                      src={imgUrl}
+                      width={96}
+                      height={96}
+                      style={{ objectFit: 'cover', borderRadius: '8px', border: '1px solid rgba(255, 255, 255, 0.4)' }}
+                    />
+                  ))}
+                </AntdImage.PreviewGroup>
+              </div>
+            )}
+            {displayContent && <div style={{ whiteSpace: 'pre-wrap' }}>{displayContent}</div>}
+          </div>
         ) : renderedMarkdown !== null ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>{renderedMarkdown}</div>
         ) : (

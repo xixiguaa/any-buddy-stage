@@ -186,15 +186,6 @@ function createAbortError(): Error {
   return error;
 }
 
-function parseDockerImageType(value: string | undefined): DockerImageType | undefined {
-  const imageType = value?.trim().toLowerCase();
-  if (!imageType) return undefined;
-  if (imageType === 'node' || imageType === 'python' || imageType === 'combined') {
-    return imageType;
-  }
-  throw new Error('SANDBOX_DOCKER_IMAGE_TYPE 仅支持 node、python 或 combined。');
-}
-
 function resolveDockerImage(imageType: DockerImageType | undefined, image: string | undefined): string {
   if (image?.trim()) return image.trim();
   if (imageType) return DOCKER_IMAGES_BY_TYPE[imageType];
@@ -420,11 +411,8 @@ export class DockerSandboxBackend extends BaseSandbox {
     const getConf = (key: string): string | undefined => environment[key]?.trim() || iniConfig[key]?.trim();
 
     return new DockerSandboxBackend({
-      timeoutMs: parseNonNegativeEnvironmentNumber(
-        getConf('SANDBOX_DOCKER_TIMEOUT_MS') ?? getConf('SANDBOX_TIMEOUT_MS'),
-        DEFAULT_TIMEOUT_MS,
-        'SANDBOX_DOCKER_TIMEOUT_MS',
-      ),
+      // Docker 命令超时时间固定由代码常量控制，不从环境变量或 INI 读取。
+      timeoutMs: DEFAULT_TIMEOUT_MS,
       maxOutputBytes: parseEnvironmentNumber(
         getConf('SANDBOX_DOCKER_MAX_OUTPUT_BYTES') ?? getConf('SANDBOX_MAX_OUTPUT_BYTES'),
         DEFAULT_MAX_OUTPUT_BYTES,
@@ -440,8 +428,9 @@ export class DockerSandboxBackend extends BaseSandbox {
         DEFAULT_MAX_CONCURRENT_DOCKER_COMMANDS,
         'SANDBOX_DOCKER_MAX_CONCURRENT_COMMANDS',
       ),
-      dockerImage: getConf('SANDBOX_DOCKER_IMAGE') || undefined,
-      dockerImageType: parseDockerImageType(getConf('SANDBOX_DOCKER_IMAGE_TYPE')),
+      // Docker 镜像固定由代码常量控制，不从环境变量或 INI 读取。
+      dockerImage: DEFAULT_DOCKER_IMAGE,
+      dockerImageType: undefined,
       sandboxId: options.sandboxId,
       workspaceName: options.workspaceName,
       workspaceId: options.workspaceId,
@@ -855,6 +844,9 @@ export class DockerSandboxBackend extends BaseSandbox {
       normalizedCommand = normalizedCommand.slice(0, index) + targetSkillCacheRoot + normalizedCommand.slice(index + skillCacheRoot.length);
       skillSearchFrom = index + targetSkillCacheRoot.length;
     }
+
+    // DeepAgents 内置 ls/glob 使用 find -L；沙箱工作区不应跟随符号链接，避免链接到大目录或循环链接导致命令长时间阻塞。
+    normalizedCommand = normalizedCommand.replace(/\bfind\s+-L\b/g, 'find -P');
 
     return normalizedCommand;
   }
@@ -1275,24 +1267,6 @@ function parseEnvironmentNumber(
   const parsed = Number(value);
   if (!Number.isFinite(parsed) || parsed <= 0) {
     throw new Error(name + ' 必须是大于 0 的数字。');
-  }
-  return parsed;
-}
-
-/** 解析允许使用 0 关闭超时的 Docker 超时配置。 */
-function parseNonNegativeEnvironmentNumber(
-  value: string | undefined,
-  fallback: number,
-  name: string,
-): number {
-  if (!value?.trim()) return fallback;
-  const normalized = value.trim().toLowerCase();
-  if (normalized === 'off' || normalized === 'none' || normalized === 'unlimited' || normalized === 'infinite') {
-    return 0;
-  }
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed < 0) {
-    throw new Error(name + ' 必须是大于或等于 0 的数字。');
   }
   return parsed;
 }

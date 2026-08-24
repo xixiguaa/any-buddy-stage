@@ -79,7 +79,7 @@ export interface TaskDetailContextValue {
 
   // 核心操作 API
   selectTask: (taskId: string) => Promise<void>
-  sendMessage: (taskId: string, content: string) => Promise<void>
+  sendMessage: (taskId: string, content: string, images?: string[]) => Promise<void>
   saveDraft: (taskId: string, draft: Omit<TaskDraft, 'taskId' | 'updatedAt'>) => Promise<void>
   clearDraft: (taskId: string) => Promise<void>
   resumeInterruptedRun: (approvalId: string, action: 'resume' | 'resume_with_edits' | 'cancel', editedArgs?: Record<string, unknown>) => Promise<void>
@@ -227,6 +227,7 @@ export function TaskDetailProvider({ children }: { children: ReactNode }) {
   // 各种操作回调函数封装
   const handleClearRuns = () => {
     Modal.confirm({
+      centered: true,
       title: '确认清除运行记录？',
       content: '清除运行记录将清空该任务的所有历史执行信息和中间步骤事件，此操作不可撤销。',
       okText: '确认清除',
@@ -330,6 +331,7 @@ export function TaskDetailProvider({ children }: { children: ReactNode }) {
       setClosedPlanApprovalId(null)
     } catch (error) {
       Modal.error({
+        centered: true,
         title: '执行方案失败',
         content: error instanceof Error ? error.message : '确认方案后启动执行失败，请查看运行日志。',
       })
@@ -430,6 +432,7 @@ export function TaskDetailProvider({ children }: { children: ReactNode }) {
       setClosedPlanApprovalId(null)
     } catch (error) {
       Modal.error({
+        centered: true,
         title: '取消方案失败',
         content: error instanceof Error ? error.message : '取消方案失败，请查看运行日志。',
       })

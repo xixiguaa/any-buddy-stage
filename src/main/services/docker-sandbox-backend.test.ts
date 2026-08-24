@@ -130,6 +130,10 @@ test('Shell 命令兼容旧工作区路径且允许工具使用临时绝对路�
     backendState.normalizeShellCommand('cat /.system-skill-cache/my-skill/SKILL.md'),
     `cat ${workspaceRoot}/.system-skill-cache/my-skill/SKILL.md`,
   );
+  assert.equal(
+    backendState.normalizeShellCommand(`find -L ${workspaceRoot} -maxdepth 1 -not -path ${workspaceRoot}`),
+    `find -P ${workspaceRoot} -maxdepth 1 -not -path ${workspaceRoot}`,
+  );
 
   const spacedBackend = new DockerSandboxBackend({
     workspaceName: '带 空格的剧本',
@@ -455,15 +459,13 @@ test('downloadWorkspaceFiles retains the total transfer limit across individual 
   assert.equal(files[1].error, 'invalid_path');
 });
 
-test('fromEnvironment uses local docker configuration only', async () => {
+test('fromEnvironment uses code-defined docker image and fixed timeout', async () => {
   const backend = await DockerSandboxBackend.fromEnvironment(undefined, {
-    SANDBOX_DOCKER_IMAGE_TYPE: 'node',
-    SANDBOX_DOCKER_IMAGE: 'custom-mirror/node:22-slim',
     SANDBOX_DOCKER_TIMEOUT_MS: '0',
   });
 
-  assert.equal((backend as any).dockerImage, 'custom-mirror/node:22-slim');
-  assert.equal((backend as any).timeoutMs, 0);
+  assert.equal((backend as any).dockerImage, 'nikolaik/python-nodejs:python3.12-nodejs22-slim');
+  assert.equal((backend as any).timeoutMs, 5 * 60 * 1000);
   await backend.close();
 });
 

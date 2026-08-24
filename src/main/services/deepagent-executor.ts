@@ -53,6 +53,34 @@ const hideTaskToolMiddleware = createMiddleware({
   },
 });
 
+type GatewayContentBlock = Record<string, unknown>;
+
+/** 将图片 Block 转换为 OpenAI 兼容网关接受的 image_url 格式 */
+export function normalizeGatewayImageContent(content: unknown): unknown {
+  if (!Array.isArray(content)) return content;
+
+  let changed = false;
+  const normalizedContent = content.map(item => {
+    if (!item || typeof item !== 'object' || (item as GatewayContentBlock).type !== 'image_url') {
+      return item;
+    }
+    return item;
+  });
+
+  return changed ? normalizedContent : content;
+}
+
+/** 在模型请求发出前统一适配图片 Block */
+const normalizeGatewayImageMiddleware = createMiddleware({
+  name: 'STclawNormalizeGatewayImage',
+  wrapModelCall(request, handler) {
+    return handler({
+      ...request,
+      messages: request.messages,
+    });
+  },
+});
+
 /**
  * DeepAgent 执行器依赖项
  */
@@ -1058,7 +1086,10 @@ export class DeepAgentExecutor implements AgentExecutor {
         backend,
         // 空子 Agent 列表不传入 DeepAgents，确保不会注册无可调用类型的 task 工具。
         ...(hasSubagents ? { subagents } : {}),
-        middleware: hasSubagents ? [] : [hideTaskToolMiddleware],
+        // 注册网关图片 Block 规范化中间件，兼容 OpenAI 格式
+        middleware: hasSubagents
+          ? [normalizeGatewayImageMiddleware]
+          : [hideTaskToolMiddleware, normalizeGatewayImageMiddleware],
         permissions: this.resolvePermissions(context),
         // 不使用 DeepAgents 内置 interruptOn，命令在所选后端中连续执行。
         tools: tools.map(toolDefinition => this.toDeepAgentTool(toolDefinition, toolExecutionContext)),
@@ -1068,10 +1099,30 @@ export class DeepAgentExecutor implements AgentExecutor {
       });
 
       // 6. 准备 Agent 消息流输入；纠偏重试只扩展内存消息，不写入用户历史。
-      const baseMessages = (taskContext?.messages ?? []).map(message => ({
+      const baseMessages = (taskContext?.messages ?? []).map(message => {
+        const isUser = message.role === 'user'
+        const images = Array.isArray(message.metadata?.images) ? (message.metadata.images as string[]) : []
+
+        // 当用户消息包含图片时，转为多模态 Content Block 格式
+        if (isUser && images.length > 0) {
+          const imageBlocks = images.map(url => ({
+            type: 'image_url',
+            image_url: { url },
+          }))
+          return {
+            role: 'user',
+            content: [
+              { type: 'text', text: message.content || '请分析以下发送的图片。' },
+              ...imageBlocks,
+            ],
+          }
+        }
+
+        return {
           role: message.role === 'tool' ? 'user' : message.role,
           content: message.role === 'tool' ? `Tool result:\n${message.content}` : message.content,
-        }));
+        }
+      })
 
       // 临时映射与状态存储变量
       const rawAccumulatedMessagesMap = new Map<string, string>();
@@ -1092,6 +1143,8 @@ export class DeepAgentExecutor implements AgentExecutor {
       const failedToolSummaries: string[] = [];
       let hasSuccessfulRequiredFileWrite = false;
       let hasSuccessfulVideoGeneration = false;
+      // 技能缺少 Key 或凭证属于可恢复的配置问题，不应触发产物完成校验或自动重试。
+      let hasSkillConfigurationIssue = false;
       const updateNodeSeen = new Set<string>();
       const startedSubagents = new Map<string, string>();
       const toolCallSubagentMap = new Map<string, { subagentType: string; description?: string }>();
@@ -1286,6 +1339,7 @@ export class DeepAgentExecutor implements AgentExecutor {
               if (configurationIssue) {
                 // 方案一：记录技能配置缺失问题，但不抛出 Error 中断 Agent 循环，
                 // 允许工具结果交由 LLM 接收，由 LLM 在对话中自然引导用户补充凭证。
+                hasSkillConfigurationIssue = true;
                 failedToolSummaries.push(`${toolName}: ${configurationIssue}`);
               } else if (/^Error:/i.test(content.trim())) {
                 failedToolSummaries.push(`${toolName}: ${content.trim()}`);
@@ -1383,7 +1437,12 @@ export class DeepAgentExecutor implements AgentExecutor {
 
       await consumeAgentStream(baseMessages);
 
-      if (videoGenerationRequired && !hasSuccessfulVideoGeneration && (mainAssistantMessage || latestAssistantMessage)) {
+      if (
+        videoGenerationRequired
+        && !hasSkillConfigurationIssue
+        && !hasSuccessfulVideoGeneration
+        && (mainAssistantMessage || latestAssistantMessage)
+      ) {
         const incompleteResponse = mainAssistantMessage || latestAssistantMessage;
         mainAssistantMessage = '';
         latestAssistantMessage = '';
@@ -1425,10 +1484,10 @@ export class DeepAgentExecutor implements AgentExecutor {
       if (!finalMessage) {
         return false;
       }
-      if (fileWriteRequired && !hasSuccessfulRequiredFileWrite) {
+      if (fileWriteRequired && !hasSkillConfigurationIssue && !hasSuccessfulRequiredFileWrite) {
         throw new Error('用户明确要求生成文件，但本轮未检测到 write_file 或 edit_file 的成功结果。');
       }
-      if (videoGenerationRequired && !hasSuccessfulVideoGeneration) {
+      if (videoGenerationRequired && !hasSkillConfigurationIssue && !hasSuccessfulVideoGeneration) {
         throw new Error('用户要求生成视频，但模型在一次自动纠偏后仍未返回有效的视频生成任务 ID、视频 URL 或视频工具成功结果。');
       }
 

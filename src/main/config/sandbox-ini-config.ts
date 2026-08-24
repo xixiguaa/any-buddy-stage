@@ -6,20 +6,11 @@ const app = electron?.app || (electron as unknown as { app?: typeof electron.app
 
 /** INI 配置键与通用配置项到 SANDBOX_* 规范名映射 */
 const INI_ENVIRONMENT_KEYS: Record<string, string> = {
-  'docker.image': 'SANDBOX_DOCKER_IMAGE',
-  'docker.image_type': 'SANDBOX_DOCKER_IMAGE_TYPE',
-  'docker.timeout_ms': 'SANDBOX_DOCKER_TIMEOUT_MS',
   'docker.max_output_bytes': 'SANDBOX_DOCKER_MAX_OUTPUT_BYTES',
   'docker.max_transfer_bytes': 'SANDBOX_DOCKER_MAX_TRANSFER_BYTES',
-  'sandbox.image': 'SANDBOX_DOCKER_IMAGE',
-  'sandbox.image_type': 'SANDBOX_DOCKER_IMAGE_TYPE',
-  'sandbox.timeout_ms': 'SANDBOX_DOCKER_TIMEOUT_MS',
   'sandbox.max_output_bytes': 'SANDBOX_DOCKER_MAX_OUTPUT_BYTES',
   'sandbox.max_transfer_bytes': 'SANDBOX_DOCKER_MAX_TRANSFER_BYTES',
   // 无 section 头时仅识别本地 Docker 配置。
-  'image': 'SANDBOX_DOCKER_IMAGE',
-  'image_type': 'SANDBOX_DOCKER_IMAGE_TYPE',
-  'timeout_ms': 'SANDBOX_DOCKER_TIMEOUT_MS',
   'max_output_bytes': 'SANDBOX_DOCKER_MAX_OUTPUT_BYTES',
   'max_transfer_bytes': 'SANDBOX_DOCKER_MAX_TRANSFER_BYTES',
 }

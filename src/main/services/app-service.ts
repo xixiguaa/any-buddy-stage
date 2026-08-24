@@ -311,6 +311,7 @@ export class AppService {
       const isCurrent = expert.name === defaultExpert.name
         && expert.description === defaultExpert.description
         && expert.systemPrompt === defaultExpert.systemPrompt
+        && expert.initialPrompt === defaultExpert.initialPrompt
         && JSON.stringify(expert.skills) === JSON.stringify(defaultExpert.skills)
 
       if (isCurrent) {
@@ -1211,6 +1212,20 @@ ${initialPrompt.slice(0, 1000)}
       return null
     }
     return result.filePaths[0]
+  }
+
+  /** 调起原生系统弹窗选择本地图片文件 */
+  async pickImageFiles(): Promise<string[] | null> {
+    const result = await dialog.showOpenDialog({
+      properties: ['openFile', 'multiSelections'],
+      filters: [
+        { name: '图片文件', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg'] },
+      ],
+    })
+    if (result.canceled || !result.filePaths.length) {
+      return null
+    }
+    return result.filePaths
   }
 
   /** 查询归属于指定工作区的任务列表 */

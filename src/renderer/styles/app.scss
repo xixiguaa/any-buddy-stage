@@ -231,15 +231,8 @@ textarea::-webkit-scrollbar-thumb {
 }
 
 /* ==========================================
-   全局 Ant Design Modal 弹窗统一垂直居中与紫色主题按钮
+   全局 Ant Design Modal 及 Confirm 弹窗统一紫色主题按钮
    ========================================== */
-/* 全局 Ant Design Modal 弹窗统一居中与紫色主题按钮 */
-.ant-modal-centered {
-  .ant-modal {
-    padding-bottom: 0;
-  }
-}
-
 /* 弹窗底部操作按钮与确认弹窗按钮统一紫色主题色 */
 .ant-modal-footer,
 .ant-modal-confirm-btns {

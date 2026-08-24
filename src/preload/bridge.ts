@@ -23,6 +23,7 @@ import type {
   UpdateTaskInput,
   Workspace,
   WorkspaceSummary,
+  WorkspaceArtifact,
 } from '../shared/types.js'
 
 async function invoke<T>(channel: string, ...args: unknown[]): Promise<IpcResult<T>> {
@@ -58,6 +59,8 @@ const stclawApi: StclawApi = {
     list: () => invoke<WorkspaceSummary[]>(IPC_CHANNELS.workspacesList),
     createFromPath: input => invoke<Workspace>(IPC_CHANNELS.workspacesCreateFromPath, input satisfies CreateWorkspaceInput),
     pickFolder: () => invoke<string | null>(IPC_CHANNELS.workspacesPickFolder),
+    // 调起主进程原生的图片选择对话框
+    pickImages: () => invoke<string[] | null>(IPC_CHANNELS.workspacesPickImages),
     remove: workspaceId => invoke<void>(IPC_CHANNELS.workspacesRemove, workspaceId),
     openFolder: workspaceId => invoke<void>(IPC_CHANNELS.workspacesOpenFolder, workspaceId),
     listTasks: (workspaceId, filter) => invoke<TaskSummary[]>(IPC_CHANNELS.workspacesListTasks, workspaceId, filter),

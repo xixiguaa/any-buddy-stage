@@ -80,10 +80,12 @@ type AppStoreState = {
   bootstrap(): Promise<void>
   selectTask(taskId: string): Promise<void>
   reloadTask(taskId: string): Promise<void>
-  createTask(input: CreateTaskInput, initialMessage?: string): Promise<Task>
+  /** 创建新任务，支持传入初始消息文本与可选图片列表 */
+  createTask(input: CreateTaskInput, initialMessage?: string, images?: string[]): Promise<Task>
   createWorkspace(input: CreateWorkspaceInput): Promise<WorkspaceSummary | undefined>
   createWorkspaceFromFolderPicker(): Promise<WorkspaceSummary | undefined>
-  sendMessage(taskId: string, content: string): Promise<void>
+  /** 发送用户消息，支持附带图片 */
+  sendMessage(taskId: string, content: string, images?: string[]): Promise<void>
   loadDraft(taskId: string): Promise<void>
   saveDraft(taskId: string, draft: Omit<TaskDraft, 'taskId' | 'updatedAt'>): Promise<void>
   clearDraft(taskId: string): Promise<void>
@@ -905,7 +907,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   async reloadTask(taskId: string) {
     await get().selectTask(taskId)
   },
-  async createTask(input: CreateTaskInput, initialMessage) {
+  async createTask(input: CreateTaskInput, initialMessage?: string, images?: string[]) {
     const clients = createStclawClients(rendererApi)
     const result = await clients.task.create(input)
     if (!result.ok) {
@@ -920,8 +922,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       tasks: [awaitSummary(task, currentWorkspaces), ...state.tasks],
     }))
 
-    if (initialMessage) {
-      const messageResult = await clients.message.create(task.id, { content: initialMessage, role: 'user' })
+    if (initialMessage || (images && images.length > 0)) {
+      const metadata = images && images.length > 0 ? { images } : undefined
+      const messageResult = await clients.message.create(task.id, {
+        content: initialMessage || '',
+        role: 'user',
+        metadata,
+      })
       if (!messageResult.ok) {
         throw new Error(messageResult.error.message)
       }
@@ -967,9 +974,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       path: picked.data,
     })
   },
-  async sendMessage(taskId: string, content: string) {
+  async sendMessage(taskId: string, content: string, images?: string[]) {
     const clients = createStclawClients(rendererApi)
-    const result = await clients.message.create(taskId, { content, role: 'user' })
+    const metadata = images && images.length > 0 ? { images } : undefined
+    const result = await clients.message.create(taskId, { content, role: 'user', metadata })
     if (!result.ok) {
       throw new Error(result.error.message)
     }
@@ -999,7 +1007,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const drafts = { ...state.drafts }
       if (result.ok && result.data) {
         drafts[taskId] = result.data
-      } else {
+      } else if (!drafts[taskId]) {
         delete drafts[taskId]
       }
       return { drafts }
@@ -1014,10 +1022,25 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       JSON.stringify(current.selectedConnectorIds) === JSON.stringify(draft.selectedConnectorIds) &&
       JSON.stringify(current.selectedExpertIds) === JSON.stringify(draft.selectedExpertIds) &&
       current.selectedExpertId === draft.selectedExpertId &&
-      current.selectedExpertTeamId === draft.selectedExpertTeamId
+      current.selectedExpertTeamId === draft.selectedExpertTeamId &&
+      JSON.stringify(current.attachedImages ?? []) === JSON.stringify(draft.attachedImages ?? [])
     ) {
       return
     }
+
+    // 优先乐观更新内存草稿，确保后续视图同步读取最新选择
+    const now = new Date().toISOString()
+    const optimisticDraft: TaskDraft = {
+      taskId,
+      updatedAt: now,
+      ...draft,
+    }
+    set(state => ({
+      drafts: {
+        ...state.drafts,
+        [taskId]: optimisticDraft,
+      },
+    }))
 
     const clients = createStclawClients(rendererApi)
     const result = await clients.draft.save(taskId, draft)
