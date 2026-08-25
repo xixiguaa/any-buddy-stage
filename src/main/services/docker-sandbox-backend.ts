@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import type { Writable } from 'node:stream';
 import {
@@ -36,6 +36,18 @@ const IGNORED_ARTIFACT_FILES = new Set([
   'bun.lockb',
 ]);
 
+/** 仅这些用户可直接使用的交付文件允许回传到宿主机。 */
+const ARTIFACT_FILE_EXTENSIONS = new Set([
+  '.docx',
+  '.xlsx',
+  '.pptx',
+  '.pdf',
+  '.jpeg',
+  '.jpg',
+  '.png',
+  '.mp4',
+]);
+
 /** 判断文件是否属于可以从沙箱导出的用户产物。 */
 export function isAllowedArtifactFile(filePath: string): boolean {
   const normalizedPath = filePath.replace(/\\/g, '/').replace(/^\.\//, '');
@@ -49,7 +61,7 @@ export function isAllowedArtifactFile(filePath: string): boolean {
     return false;
   }
 
-  return true;
+  return ARTIFACT_FILE_EXTENSIONS.has(path.posix.extname(fileName));
 }
 
 const FILE_OPERATION_ERRORS = new Set<FileOperationError>([
@@ -61,9 +73,12 @@ const FILE_OPERATION_ERRORS = new Set<FileOperationError>([
 
 // 默认限制单条 Docker 命令执行时长，避免异常命令无限占用运行资源。
 const DEFAULT_TIMEOUT_MS = 5 * 60 * 1000;
-const DEFAULT_MAX_OUTPUT_BYTES = 1024 * 1024;
+const DEFAULT_MAX_OUTPUT_BYTES = 256 * 1024;
 const DEFAULT_MAX_TRANSFER_BYTES = 64 * 1024 * 1024;
 const DEFAULT_MAX_CONCURRENT_DOCKER_COMMANDS = 3;
+const DEFAULT_MAX_CONCURRENT_AGENT_TASKS = 3; //最多并发3个任务
+const FILE_QUERY_TIMEOUT_SECONDS = 10;
+const MAX_LISTED_FILES = 200;
 const DEFAULT_DOCKER_IMAGE = 'nikolaik/python-nodejs:python3.12-nodejs22-slim';
 const DOCKER_IMAGES_BY_TYPE = {
   node: 'node:22-slim',
@@ -72,6 +87,8 @@ const DOCKER_IMAGES_BY_TYPE = {
 } as const;
 /** Docker 沙箱中唯一允许读写用户工作区文件的真实目录。 */
 export const DOCKER_SANDBOX_WORKDIR = '/workspace';
+/** 持久卷在容器内的工作区根目录。 */
+export const DOCKER_SANDBOX_WORKSPACES_ROOT = '/workspaces';
 /**
  * DeepAgents 固定使用的过大工具结果临时目录。
  * 当工具返回值超过内部阈值时，DeepAgents 会写入
@@ -80,9 +97,10 @@ export const DOCKER_SANDBOX_WORKDIR = '/workspace';
  */
 const DEEPAGENT_LARGE_TOOL_RESULTS_ROOT = '/large_tool_results';
 /** 跨运行保留技能凭证的 Docker 命名卷，不映射到宿主工作区。 */
-const SKILL_ENV_VOLUME_NAME = 'stclaw-skill-env';
-const SKILL_ENV_DIRECTORY = '/run/stclaw/skill-env';
+const SANDBOX_DATA_VOLUME_NAME = 'stclaw-sandbox-data';
+const DEFAULT_SKILL_ENV_DIRECTORY = `${DOCKER_SANDBOX_WORKSPACES_ROOT}/_shared/env`;
 const SKILL_ENV_HELPER_DIRECTORY = '/tmp/stclaw-bin';
+const SYSTEM_SKILL_CACHE_DIRNAME = '.system-skill-cache';
 const GLOBAL_SANDBOX_ID = 'global';
 const GLOBAL_CONTAINER_NAME = 'stclaw-sandbox-global';
 
@@ -97,8 +115,11 @@ export type DockerSandboxBackendOptions = {
   sandboxId?: string;
   workspaceName?: string;
   workspaceId?: string;
+  taskId?: string;
   signal?: AbortSignal;
   maxConcurrentDockerCommands?: number;
+  /** 运行租约释放时仅关闭本地执行器，不停止共享持久容器。 */
+  keepContainerRunningOnClose?: boolean;
 };
 
 type UploadCandidate = {
@@ -117,6 +138,10 @@ type DownloadCandidate = {
 type GlobalSandboxPoolEntry = {
   backendPromise: Promise<DockerSandboxBackend>;
   executionTail: Promise<void>;
+};
+
+type TaskExecutionEntry = {
+  tail: Promise<void>;
 };
 
 type DockerCommandQueueItem<T> = {
@@ -192,23 +217,86 @@ function resolveDockerImage(imageType: DockerImageType | undefined, image: strin
   return DEFAULT_DOCKER_IMAGE;
 }
 
-/** 使用稳定短哈希区分宿主机上名称相同的不同工作区。 */
+/** 使用 workspaceId 作为持久目录名；缺少 ID 时回退到已校验的工作区名称。 */
 export function resolveDockerWorkspaceDirectoryName(workspaceName: string, workspaceId?: string): string {
   const normalizedName = workspaceName.trim();
   const normalizedId = workspaceId?.trim();
-  return normalizedId
-    ? `${normalizedName}--${createHash('sha256').update(normalizedId).digest('hex').slice(0, 10)}`
-    : normalizedName;
+  const directoryName = normalizedId || normalizedName;
+  if (!directoryName || directoryName === '.' || directoryName === '..' || /[\\/\0]/.test(directoryName)) {
+    throw new Error('工作区 ID 不能用于 Docker 文件夹：' + directoryName);
+  }
+  return directoryName;
+}
+
+/** 限制 Agent 任务并发数；Docker CLI 仍由独立调度器限制为 3～4。 */
+class AgentTaskSemaphore {
+  private maxConcurrent = DEFAULT_MAX_CONCURRENT_AGENT_TASKS;
+  private activeCount = 0;
+  private readonly queue: Array<{
+    resolve: (release: () => void) => void;
+    reject: (error: unknown) => void;
+    signal?: AbortSignal;
+    abortListener?: () => void;
+  }> = [];
+
+  configure(maxConcurrent: number): void {
+    this.maxConcurrent = maxConcurrent;
+    this.drain();
+  }
+
+  acquire(signal?: AbortSignal): Promise<() => void> {
+    if (signal?.aborted) return Promise.reject(createAbortError());
+    return new Promise((resolve, reject) => {
+      const item = { resolve, reject, signal } as (typeof this.queue)[number];
+      item.abortListener = () => {
+        const index = this.queue.indexOf(item);
+        if (index >= 0) {
+          this.queue.splice(index, 1);
+          reject(createAbortError());
+        }
+      };
+      signal?.addEventListener('abort', item.abortListener, { once: true });
+      this.queue.push(item);
+      this.drain();
+    });
+  }
+
+  private drain(): void {
+    while (this.activeCount < this.maxConcurrent && this.queue.length > 0) {
+      const item = this.queue.shift()!;
+      item.signal?.removeEventListener('abort', item.abortListener!);
+      this.activeCount += 1;
+      let released = false;
+      item.resolve(() => {
+        if (released) return;
+        released = true;
+        this.activeCount -= 1;
+        this.drain();
+      });
+    }
+  }
 }
 
 /** 将工作区身份转换为容器内唯一且可预测的文件夹路径。 */
-export function resolveContainerWorkspacePath(workspaceName: string, workspaceId?: string): string {
-  const normalizedName = workspaceName.trim();
+export function resolveContainerWorkspaceRoot(workspaceName: string, workspaceId?: string): string {
   const folderName = resolveDockerWorkspaceDirectoryName(workspaceName, workspaceId);
-  if (!normalizedName || normalizedName === '.' || normalizedName === '..' || /[\\/\0]/.test(normalizedName)) {
-    throw new Error('工作区名称不能用于 Docker 文件夹：' + workspaceName);
+  return path.posix.join(DOCKER_SANDBOX_WORKSPACES_ROOT, folderName);
+}
+
+/** 将 taskId 映射为持久工作区下的独立任务目录。 */
+export function resolveContainerWorkspacePath(
+  workspaceName: string,
+  workspaceId?: string,
+  taskId?: string,
+): string {
+  const workspaceRoot = resolveContainerWorkspaceRoot(workspaceName, workspaceId);
+  if (!taskId) return workspaceRoot;
+
+  const normalizedTaskId = taskId.trim();
+  if (!normalizedTaskId || normalizedTaskId === '.' || normalizedTaskId === '..' || /[\\/\0]/.test(normalizedTaskId)) {
+    throw new Error('任务 ID 不能用于 Docker 文件夹：' + taskId);
   }
-  return path.posix.join(DOCKER_SANDBOX_WORKDIR, folderName);
+  return path.posix.join(workspaceRoot, 'tasks', normalizedTaskId);
 }
 
 /**
@@ -225,6 +313,12 @@ export class DockerSandboxBackend extends BaseSandbox {
   private static pendingGlobalSandboxClose: Promise<void> | undefined;
   /** 正在运行的独立沙箱，会在应用退出时一并清理。 */
   private static readonly runSandboxBackends = new Set<DockerSandboxBackend>();
+  /** 同一 task 的运行租约串行，不影响其它 task 并发使用同一容器。 */
+  private static readonly taskExecutionEntries = new Map<string, TaskExecutionEntry>();
+  /** 进程内协调首次创建或恢复固定容器，避免并发 task 同时执行 docker run。 */
+  private static persistentContainerReady: Promise<void> | undefined;
+  /** 默认最多两个 Agent task 并发运行，可通过 SANDBOX_MAX_CONCURRENT_AGENT_TASKS 提升至三个。 */
+  private static readonly agentTaskSemaphore = new AgentTaskSemaphore();
   /** 全部沙箱共享同一个 Docker CLI 并发调度器。 */
   private static readonly commandScheduler = new DockerCommandScheduler();
 
@@ -234,8 +328,14 @@ export class DockerSandboxBackend extends BaseSandbox {
   private readonly dockerImage: string;
   private readonly signal?: AbortSignal;
   private readonly containerName: string;
+  private readonly keepContainerRunningOnClose: boolean;
   private containerWorkdir = DOCKER_SANDBOX_WORKDIR;
+  private containerWorkspaceRoot = DOCKER_SANDBOX_WORKDIR;
+  private skillCacheDirectory = `${DOCKER_SANDBOX_WORKDIR}/${SYSTEM_SKILL_CACHE_DIRNAME}`;
+  private skillEnvDirectory = DEFAULT_SKILL_ENV_DIRECTORY;
   private workspaceName?: string;
+  private workspaceId?: string;
+  private taskId?: string;
   private readonly executor: CommandExecutor;
 
   private containerId?: string;
@@ -251,19 +351,20 @@ export class DockerSandboxBackend extends BaseSandbox {
     this.maxTransferBytes = validatePositiveNumber(options.maxTransferBytes ?? DEFAULT_MAX_TRANSFER_BYTES, 'maxTransferBytes');
     this.dockerImage = resolveDockerImage(options.dockerImageType, options.dockerImage);
     this.signal = options.signal;
+    this.keepContainerRunningOnClose = options.keepContainerRunningOnClose ?? false;
     DockerSandboxBackend.commandScheduler.configure(
       validatePositiveNumber(
         options.maxConcurrentDockerCommands ?? DEFAULT_MAX_CONCURRENT_DOCKER_COMMANDS,
         'maxConcurrentDockerCommands',
       ),
     );
-    this.id = options.sandboxId ?? 'global-' + randomUUID();
+    // 应用仅维护一个可恢复的固定容器；runId 只用于运行记录，不参与容器命名。
+    this.id = options.sandboxId ?? GLOBAL_SANDBOX_ID;
     this.containerName = this.id === GLOBAL_SANDBOX_ID
       ? GLOBAL_CONTAINER_NAME
-      // 运行 ID 已唯一，使用稳定名称以便创建命令中止后仍能定位并清理容器。
       : 'stclaw-sandbox-' + this.id;
     if (options.workspaceName) {
-      this.setWorkspaceName(options.workspaceName, options.workspaceId);
+      this.setWorkspaceName(options.workspaceName, options.workspaceId, options.taskId);
     }
     this.executor = new LocalCommandExecutor({
       id: this.id,
@@ -317,23 +418,46 @@ export class DockerSandboxBackend extends BaseSandbox {
   }
 
   /**
-   * 为单次运行创建独立 Docker 会话，避免不同任务因共享工作目录和全局租约相互阻塞。
+   * 为 task 获取独立的目录租约。所有 task 复用同一持久容器，但同一 task 同一时刻只允许一个运行。
    */
   static async createRunSandbox(
-    runId: string,
+    taskId: string,
     workspaceName: string,
     workspaceId?: string,
     signal?: AbortSignal,
   ) {
-    const sandboxId = 'run-' + createHash('sha256').update(runId).digest('hex').slice(0, 16);
-    const backend = await DockerSandboxBackend.fromEnvironment(undefined, process.env, {
-      sandboxId,
-      workspaceName,
-      workspaceId,
-      signal,
+    const taskKey = resolveContainerWorkspacePath(workspaceName, workspaceId, taskId);
+    const existingEntry = DockerSandboxBackend.taskExecutionEntries.get(taskKey);
+    const previousTail = existingEntry?.tail ?? Promise.resolve();
+    let releaseExecution: (() => void) | undefined;
+    const executionDone = new Promise<void>(resolve => {
+      releaseExecution = resolve;
     });
+    const tail = previousTail.catch(() => undefined).then(() => executionDone);
+    DockerSandboxBackend.taskExecutionEntries.set(taskKey, { tail });
 
+    await previousTail.catch(() => undefined);
+    let backend: DockerSandboxBackend | undefined;
+    let releaseTaskSlot: (() => void) | undefined;
     try {
+      const maxConcurrentTasks = parseEnvironmentNumber(
+        process.env.SANDBOX_MAX_CONCURRENT_AGENT_TASKS,
+        DEFAULT_MAX_CONCURRENT_AGENT_TASKS,
+        'SANDBOX_MAX_CONCURRENT_AGENT_TASKS',
+      );
+      if (maxConcurrentTasks > 3) {
+        throw new Error('SANDBOX_MAX_CONCURRENT_AGENT_TASKS 最大只能为 3。');
+      }
+      DockerSandboxBackend.agentTaskSemaphore.configure(maxConcurrentTasks);
+      releaseTaskSlot = await DockerSandboxBackend.agentTaskSemaphore.acquire(signal);
+      backend = await DockerSandboxBackend.fromEnvironment(undefined, process.env, {
+        sandboxId: GLOBAL_SANDBOX_ID,
+        workspaceName,
+        workspaceId,
+        taskId,
+        signal,
+        keepContainerRunningOnClose: true,
+      });
       await backend.start();
       DockerSandboxBackend.runSandboxBackends.add(backend);
       let released = false;
@@ -342,12 +466,28 @@ export class DockerSandboxBackend extends BaseSandbox {
         release: async () => {
           if (released) return;
           released = true;
-          DockerSandboxBackend.runSandboxBackends.delete(backend);
-          await backend.close();
+          DockerSandboxBackend.runSandboxBackends.delete(backend!);
+          try {
+            await backend!.close();
+          } finally {
+            releaseTaskSlot?.();
+            releaseExecution?.();
+            if (DockerSandboxBackend.taskExecutionEntries.get(taskKey)?.tail === tail) {
+              DockerSandboxBackend.taskExecutionEntries.delete(taskKey);
+            }
+          }
         },
       };
     } catch (error) {
-      await backend.close();
+      try {
+        await backend?.close();
+      } finally {
+        releaseTaskSlot?.();
+        releaseExecution?.();
+        if (DockerSandboxBackend.taskExecutionEntries.get(taskKey)?.tail === tail) {
+          DockerSandboxBackend.taskExecutionEntries.delete(taskKey);
+        }
+      }
       throw error;
     }
   }
@@ -355,7 +495,11 @@ export class DockerSandboxBackend extends BaseSandbox {
   /** 预热全局沙箱，确保调用方返回时容器已完成创建。 */
   static async prewarmGlobalSandbox(): Promise<void> {
     const lease = await DockerSandboxBackend.acquireGlobalSandbox();
-    await lease.release();
+    try {
+      await lease.backend.migrateLegacySkillEnvironment();
+    } finally {
+      await lease.release();
+    }
   }
 
   /**
@@ -387,6 +531,11 @@ export class DockerSandboxBackend extends BaseSandbox {
     const entry = DockerSandboxBackend.globalSandboxEntry;
     if (!entry) {
       await closeRunSandboxes();
+      // 任务租约使用独立后端实例，应用退出时可能没有全局预热实例；此时仍需停止固定容器。
+      const controlBackend = await DockerSandboxBackend.fromEnvironment(undefined, process.env, {
+        sandboxId: GLOBAL_SANDBOX_ID,
+      });
+      await controlBackend.close();
       return;
     }
 
@@ -405,7 +554,7 @@ export class DockerSandboxBackend extends BaseSandbox {
   static async fromEnvironment(
     iniPath?: string,
     environment: Record<string, string | undefined> = process.env,
-    options: Pick<DockerSandboxBackendOptions, 'sandboxId' | 'workspaceName' | 'workspaceId' | 'signal'> = {},
+    options: Pick<DockerSandboxBackendOptions, 'sandboxId' | 'workspaceName' | 'workspaceId' | 'taskId' | 'signal' | 'keepContainerRunningOnClose'> = {},
   ): Promise<DockerSandboxBackend> {
     const iniConfig = await readSandboxIni(iniPath);
     const getConf = (key: string): string | undefined => environment[key]?.trim() || iniConfig[key]?.trim();
@@ -434,7 +583,9 @@ export class DockerSandboxBackend extends BaseSandbox {
       sandboxId: options.sandboxId,
       workspaceName: options.workspaceName,
       workspaceId: options.workspaceId,
+      taskId: options.taskId,
       signal: options.signal,
+      keepContainerRunningOnClose: options.keepContainerRunningOnClose,
     });
   }
 
@@ -447,8 +598,8 @@ export class DockerSandboxBackend extends BaseSandbox {
   }
 
   /** 在已串行获取的全局租约内切换到指定工作区目录。 */
-  async useWorkspace(workspaceName: string, workspaceId?: string): Promise<void> {
-    this.setWorkspaceName(workspaceName, workspaceId);
+  async useWorkspace(workspaceName: string, workspaceId?: string, taskId?: string): Promise<void> {
+    this.setWorkspaceName(workspaceName, workspaceId, taskId);
     await this.ensureContainer();
     await this.ensureWorkspaceDirectory();
   }
@@ -458,21 +609,17 @@ export class DockerSandboxBackend extends BaseSandbox {
     return this.containerWorkdir;
   }
 
-  /** 每轮任务上传前清空工作目录，保留容器及其已安装运行环境。 */
+  /**
+   * 兼容旧调用：持久 task 目录不再在每轮开始时清空，宿主机文件会增量刷新到该目录。
+   */
   async resetWorkspace(): Promise<void> {
     await this.ensureContainer();
     if (this.workspaceName) {
       await this.ensureWorkspaceDirectory();
     }
-    const result = await this.runDocker(
-      this.buildDockerExecArgs('find . -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +'),
-    );
-    if (result.exitCode !== 0) {
-      throw new Error(this.formatCommandFailure(result, '重置 Docker 工作目录'));
-    }
   }
 
-  /** 删除当前 Docker 工作区目录，不影响宿主机上的物理工作区。 */
+  /** 显式删除当前 Docker 工作区目录，不影响宿主机上的物理工作区。 */
   async removeWorkspaceDirectory(): Promise<void> {
     if (!this.workspaceName) {
       throw new Error('未指定需要删除的 Docker 工作区。');
@@ -480,7 +627,7 @@ export class DockerSandboxBackend extends BaseSandbox {
 
     await this.ensureContainer();
     const result = await this.runDocker(
-      this.buildDockerExecArgsAt(DOCKER_SANDBOX_WORKDIR, 'rm -rf -- ' + shellQuote(this.containerWorkdir)),
+      this.buildDockerExecArgsAt(DOCKER_SANDBOX_WORKSPACES_ROOT, 'rm -rf -- ' + shellQuote(this.containerWorkdir)),
     );
     if (result.exitCode !== 0) {
       throw new Error(this.formatCommandFailure(result, '删除 Docker 工作区目录'));
@@ -526,7 +673,8 @@ export class DockerSandboxBackend extends BaseSandbox {
     }
 
     return {
-      files: result.files.flatMap(file => {
+      // DeepAgents 的 ls 不支持分页参数；保留前 200 项，调用方可继续精确查询子目录。
+      files: result.files.slice(0, MAX_LISTED_FILES).flatMap(file => {
         const virtualPath = this.normalizeWorkspaceVirtualPath(file.path);
         if (!virtualPath) return [];
 
@@ -588,6 +736,58 @@ export class DockerSandboxBackend extends BaseSandbox {
   }
 
   /**
+   * 按 SHA-256 增量刷新宿主机文件到当前 task 目录。
+   * 宿主机始终是真相来源；宿主机已删除的文件不清理 task 中的脚本和临时参考资料。
+   */
+  async syncWorkspaceFiles(files: Array<[string, Uint8Array]>): Promise<FileUploadResponse[]> {
+    if (files.length === 0) return [];
+
+    const responses = new Array<FileUploadResponse>(files.length);
+    const candidates = files.flatMap(([filePath, content], index) => {
+      const containerPath = this.toContainerWorkspacePath(filePath);
+      if (!containerPath) {
+        responses[index] = { path: filePath, error: 'invalid_path' };
+        return [];
+      }
+      return [{ index, filePath, content, containerPath, hash: createHash('sha256').update(content).digest('hex') }];
+    });
+    if (candidates.length === 0) return responses;
+
+    await this.ensureContainer();
+    const changedResult = await this.runDocker(
+      this.buildDockerExecArgs(this.createWorkspaceDiffScript(), true),
+      async stdin => {
+        for (const candidate of candidates) {
+          await writeChunk(stdin, `${encodeBase64(candidate.containerPath)}|${candidate.hash}\n`);
+        }
+      },
+      this.maxTransferBytes,
+    );
+    this.assertTransferSucceeded(changedResult, '检查 Docker task 工作目录差异');
+
+    const changedPaths = new Set(
+      changedResult.stdout
+        .split(/\r?\n/)
+        .map(line => line.split('|'))
+        .filter(([status, encodedPath]) => status === 'CHANGED' && Boolean(encodedPath))
+        .map(([, encodedPath]) => Buffer.from(encodedPath, 'base64').toString('utf8')),
+    );
+    const changedCandidates = candidates.filter(candidate => changedPaths.has(candidate.containerPath));
+    const uploaded = await this.uploadFiles(
+      changedCandidates.map(candidate => [candidate.filePath, candidate.content] as [string, Uint8Array]),
+    );
+    const uploadByPath = new Map(uploaded.map(item => [item.path, item]));
+
+    for (const candidate of candidates) {
+      responses[candidate.index] = uploadByPath.get(candidate.filePath) ?? {
+        path: candidate.filePath,
+        error: null,
+      };
+    }
+    return responses;
+  }
+
+  /**
    * 批量下载容器工作区文件，或读取 DeepAgents 的大工具结果临时文件。
    * 大工具结果只供当前 Agent 继续读取，downloadWorkspaceFiles 不会将其导出到宿主机。
    */
@@ -641,7 +841,7 @@ export class DockerSandboxBackend extends BaseSandbox {
     await this.ensureContainer();
 
     const listed = await this.runDocker(
-      this.buildDockerExecArgs('find . -type f -print0'),
+      this.buildDockerExecArgs(`timeout ${FILE_QUERY_TIMEOUT_SECONDS}s find -P . -type f -print0`),
       undefined,
       this.maxTransferBytes,
     );
@@ -696,25 +896,27 @@ export class DockerSandboxBackend extends BaseSandbox {
 
     try {
       await this.containerReadyPromise?.catch(() => undefined);
-      const containerId = this.containerId ?? (this.id === GLOBAL_SANDBOX_ID
-        ? undefined
-        : await this.findContainerId(true, true).catch(() => undefined));
-      if (containerId) {
-        const shouldReuseContainer = this.id === GLOBAL_SANDBOX_ID;
+      const containerId = this.containerId ?? await this.findContainerId(false, true).catch(() => undefined);
+      if (containerId && !this.keepContainerRunningOnClose) {
+        // 即使关闭阶段才按名称发现容器，也必须先验证专属标签，绝不停止同名外部容器。
+        await this.assertReusableGlobalContainer(containerId);
         const result = await this.runDocker(
-          shouldReuseContainer ? ['stop', containerId] : ['rm', '-f', containerId],
+          ['stop', containerId],
           undefined,
           this.maxOutputBytes,
           true,
           true,
         );
         if (result.exitCode !== 0) {
-          throw new Error(this.formatCommandFailure(result, shouldReuseContainer ? '停止 Docker 容器' : '清理 Docker 容器'));
+          throw new Error(this.formatCommandFailure(result, '停止 Docker 容器'));
         }
       }
     } catch (error) {
       console.warn('[DockerSandbox] 清理本地 Docker 沙箱失败:', error);
     } finally {
+      if (this.id === GLOBAL_SANDBOX_ID && !this.keepContainerRunningOnClose) {
+        DockerSandboxBackend.persistentContainerReady = undefined;
+      }
       await this.executor.close();
     }
   }
@@ -764,6 +966,35 @@ export class DockerSandboxBackend extends BaseSandbox {
       throw new Error('Docker 沙箱 ' + this.id + ' 已关闭。');
     }
 
+    // 已由当前实例完成初始化时直接复用；真实运行的全局实例不会设置该 Promise，仍会检测 Docker 异常退出。
+    if (this.containerId && this.containerReadyPromise) return;
+
+    if (this.id === GLOBAL_SANDBOX_ID) {
+      const runningContainerId = await this.findContainerId(false);
+      if (runningContainerId) {
+        await this.assertReusableGlobalContainer(runningContainerId);
+        this.containerId = runningContainerId;
+        return;
+      }
+
+      if (!DockerSandboxBackend.persistentContainerReady) {
+        const readyPromise = this.createContainer().finally(() => {
+          if (DockerSandboxBackend.persistentContainerReady === readyPromise) {
+            DockerSandboxBackend.persistentContainerReady = undefined;
+          }
+        });
+        DockerSandboxBackend.persistentContainerReady = readyPromise;
+      }
+      await DockerSandboxBackend.persistentContainerReady;
+      const recoveredContainerId = this.containerId ?? await this.findContainerId(false);
+      if (!recoveredContainerId) {
+        throw new Error('固定 Docker 容器创建或启动后未找到运行实例。');
+      }
+      await this.assertReusableGlobalContainer(recoveredContainerId);
+      this.containerId = recoveredContainerId;
+      return;
+    }
+
     if (!this.containerReadyPromise) {
       this.containerReadyPromise = this.createContainer();
     }
@@ -807,7 +1038,17 @@ export class DockerSandboxBackend extends BaseSandbox {
   /** 将虚拟工作区路径映射为当前工作区的 Docker 真实路径。 */
   private toContainerWorkspacePath(filePath: string): string | null {
     const virtualPath = this.normalizeWorkspaceVirtualPath(filePath);
-    return virtualPath ? path.posix.join(this.containerWorkdir, virtualPath.slice(1)) : null;
+    if (!virtualPath) return null;
+    if (virtualPath === `/${SYSTEM_SKILL_CACHE_DIRNAME}`) {
+      return this.skillCacheDirectory;
+    }
+    if (virtualPath.startsWith(`/${SYSTEM_SKILL_CACHE_DIRNAME}/`)) {
+      return path.posix.join(
+        this.skillCacheDirectory,
+        virtualPath.slice(SYSTEM_SKILL_CACHE_DIRNAME.length + 2),
+      );
+    }
+    return path.posix.join(this.containerWorkdir, virtualPath.slice(1));
   }
 
 
@@ -832,7 +1073,7 @@ export class DockerSandboxBackend extends BaseSandbox {
 
     // 将 /.system-skill-cache/ 虚拟技能路径映射为当前工作区容器物理路径
     const skillCacheRoot = '/.system-skill-cache/';
-    const targetSkillCacheRoot = `${this.containerWorkdir}/.system-skill-cache/`;
+    const targetSkillCacheRoot = `${this.skillCacheDirectory}/`;
     let skillSearchFrom = 0;
     while (true) {
       const index = normalizedCommand.indexOf(skillCacheRoot, skillSearchFrom);
@@ -847,6 +1088,9 @@ export class DockerSandboxBackend extends BaseSandbox {
 
     // DeepAgents 内置 ls/glob 使用 find -L；沙箱工作区不应跟随符号链接，避免链接到大目录或循环链接导致命令长时间阻塞。
     normalizedCommand = normalizedCommand.replace(/\bfind\s+-L\b/g, 'find -P');
+    if (/\b(?:find|ls)\b/.test(normalizedCommand) && !/\btimeout\s+\d/.test(normalizedCommand)) {
+      normalizedCommand = `timeout ${FILE_QUERY_TIMEOUT_SECONDS}s sh -lc ${shellQuote(normalizedCommand)}`;
+    }
 
     return normalizedCommand;
   }
@@ -854,16 +1098,41 @@ export class DockerSandboxBackend extends BaseSandbox {
   /** 确保当前工作区目录已创建，避免首次租约执行时工作目录不存在。 */
   private async ensureWorkspaceDirectory(): Promise<void> {
     const result = await this.runDocker(
-      this.buildDockerExecArgsAt(DOCKER_SANDBOX_WORKDIR, 'mkdir -p ' + shellQuote(this.containerWorkdir)),
+      this.buildDockerExecArgsAt(
+        DOCKER_SANDBOX_WORKSPACES_ROOT,
+        'mkdir -p '
+          + shellQuote(this.containerWorkdir) + ' '
+          + shellQuote(`${this.containerWorkspaceRoot}/references`) + ' '
+          + shellQuote(this.skillCacheDirectory) + ' '
+          + shellQuote(this.skillEnvDirectory),
+      ),
     );
     if (result.exitCode !== 0) {
       throw new Error(this.formatCommandFailure(result, '创建 Docker 工作区目录'));
     }
   }
 
-  private setWorkspaceName(workspaceName: string, workspaceId?: string): void {
+  private setWorkspaceName(workspaceName: string, workspaceId?: string, taskId?: string): void {
     this.workspaceName = workspaceName.trim();
-    this.containerWorkdir = resolveContainerWorkspacePath(this.workspaceName, workspaceId);
+    this.workspaceId = workspaceId?.trim();
+    this.taskId = taskId?.trim();
+    this.containerWorkspaceRoot = resolveContainerWorkspaceRoot(this.workspaceName, this.workspaceId);
+    this.containerWorkdir = resolveContainerWorkspacePath(this.workspaceName, this.workspaceId, this.taskId);
+    this.skillCacheDirectory = `${this.containerWorkspaceRoot}/skills`;
+    this.skillEnvDirectory = `${this.containerWorkspaceRoot}/env`;
+  }
+
+  /** 将旧 workspace 内已保存的凭证提升到共享 env，供新 task 自动复用。 */
+  private async migrateLegacySkillEnvironment(): Promise<void> {
+    const result = await this.runDocker(
+      this.buildDockerExecArgsAt(
+        DOCKER_SANDBOX_WORKSPACES_ROOT,
+        this.createLegacySkillEnvironmentMigrationScript(),
+      ),
+    );
+    if (result.exitCode !== 0) {
+      throw new Error(this.formatCommandFailure(result, '迁移 Docker 技能凭证'));
+    }
   }
 
   private async createContainer(): Promise<void> {
@@ -893,7 +1162,9 @@ export class DockerSandboxBackend extends BaseSandbox {
       '--label',
       'stclaw.sandbox.id=' + this.id,
       '--mount',
-      'type=volume,src=' + SKILL_ENV_VOLUME_NAME + ',dst=' + SKILL_ENV_DIRECTORY,
+      'type=volume,src=' + SANDBOX_DATA_VOLUME_NAME + ',dst=' + DOCKER_SANDBOX_WORKSPACES_ROOT,
+      '--label',
+      'stclaw.sandbox.managed=true',
       this.dockerImage,
       'sh',
       '-lc',
@@ -988,7 +1259,7 @@ export class DockerSandboxBackend extends BaseSandbox {
   /** 初始化写入受控凭证的辅助命令，凭证文件由 Docker 命名卷持久化。 */
   private createContainerBootstrapScript(): string {
     return [
-      'mkdir -p ' + shellQuote(this.containerWorkdir) + ' ' + shellQuote(SKILL_ENV_DIRECTORY) + ' ' + shellQuote(SKILL_ENV_HELPER_DIRECTORY),
+      'mkdir -p ' + shellQuote(DOCKER_SANDBOX_WORKSPACES_ROOT) + ' ' + shellQuote(DEFAULT_SKILL_ENV_DIRECTORY) + ' ' + shellQuote(SKILL_ENV_HELPER_DIRECTORY),
       "cat > " + shellQuote(SKILL_ENV_HELPER_DIRECTORY + '/stclaw-set-env') + " <<'EOF'",
       '#!/bin/sh',
       'set -eu',
@@ -997,7 +1268,7 @@ export class DockerSandboxBackend extends BaseSandbox {
       'value="$2"',
       'case "$key" in "" | [0-9]* | *[!A-Za-z0-9_]*) echo "invalid environment variable name" >&2; exit 2 ;; esac',
       "if printf '%s' \"$value\" | grep -q '[[:cntrl:]]'; then echo \"environment variable value contains control characters\" >&2; exit 2; fi",
-      'directory=' + shellQuote(SKILL_ENV_DIRECTORY),
+      'directory="${STCLAW_SKILL_ENV_DIRECTORY:-' + DEFAULT_SKILL_ENV_DIRECTORY + '}"',
       'mkdir -p "$directory"',
       'umask 077',
       'temporary="$directory/.$key.$$.tmp"',
@@ -1017,9 +1288,36 @@ export class DockerSandboxBackend extends BaseSandbox {
   private loadPersistentSkillEnvironment(command: string): string {
     return [
       'export PATH=' + shellQuote(SKILL_ENV_HELPER_DIRECTORY) + ':$PATH',
-      'for env_file in ' + shellQuote(SKILL_ENV_DIRECTORY) + '/*.env; do',
-      '  [ -f "$env_file" ] || continue',
-      '  . "$env_file"',
+      // 用户在对话中补充的 Key 统一写入持久卷顶层，供后续 workspace/task 自动复用。
+      'export STCLAW_SKILL_ENV_DIRECTORY=' + shellQuote(DEFAULT_SKILL_ENV_DIRECTORY),
+      // 固定容器不会在代码更新后自动重建；每次命令均刷新辅助脚本以覆盖旧版本实现。
+      'mkdir -p ' + shellQuote(SKILL_ENV_HELPER_DIRECTORY),
+      "cat > " + shellQuote(SKILL_ENV_HELPER_DIRECTORY + '/stclaw-set-env') + " <<'EOF'",
+      '#!/bin/sh',
+      'set -eu',
+      'if [ "$#" -ne 2 ]; then echo "usage: stclaw-set-env NAME VALUE" >&2; exit 2; fi',
+      'key="$1"',
+      'value="$2"',
+      'case "$key" in "" | [0-9]* | *[!A-Za-z0-9_]*) echo "invalid environment variable name" >&2; exit 2 ;; esac',
+      "if printf '%s' \"$value\" | grep -q '[[:cntrl:]]'; then echo \"environment variable value contains control characters\" >&2; exit 2; fi",
+      'directory="${STCLAW_SKILL_ENV_DIRECTORY:-' + DEFAULT_SKILL_ENV_DIRECTORY + '}"',
+      'mkdir -p "$directory"',
+      'umask 077',
+      'temporary="$directory/.$key.$$.tmp"',
+      'target="$directory/$key.env"',
+      'printf "export %s=\'" "$key" > "$temporary"',
+      "printf '%s' \"$value\" | sed \"s/'/'\\\\''/g\" >> \"$temporary\"",
+      'printf "\'\\n" >> "$temporary"',
+      'chmod 600 "$temporary"',
+      'mv -f "$temporary" "$target"',
+      'EOF',
+      'chmod 700 ' + shellQuote(SKILL_ENV_HELPER_DIRECTORY + '/stclaw-set-env'),
+      // 共享凭证先加载，当前 workspace 的同名配置可按需覆盖。
+      'for env_directory in ' + shellQuote(DEFAULT_SKILL_ENV_DIRECTORY) + ' ' + shellQuote(this.skillEnvDirectory) + '; do',
+      '  for env_file in "$env_directory"/*.env; do',
+      '    [ -f "$env_file" ] || continue',
+      '    . "$env_file"',
+      '  done',
       'done',
       command,
     ].join('\n');
@@ -1039,6 +1337,40 @@ export class DockerSandboxBackend extends BaseSandbox {
       '  fi;',
       'done',
     ].join(' ');
+  }
+
+  private createWorkspaceDiffScript(): string {
+    return [
+      'while IFS="|" read -r encodedPath expectedHash; do',
+      '  [ -n "$encodedPath" ] || continue;',
+      '  path=$(printf "%s" "$encodedPath" | base64 -d 2>/dev/null) || { printf "CHANGED|%s\\n" "$encodedPath"; continue; };',
+      '  actualHash="";',
+      '  if [ -f "$path" ]; then actualHash=$(sha256sum "$path" 2>/dev/null | awk "{print \\$1}"); fi;',
+      '  [ "$actualHash" = "$expectedHash" ] || printf "CHANGED|%s\\n" "$encodedPath";',
+      'done',
+    ].join(' ');
+  }
+
+  /** 仅迁移由旧版 stclaw-set-env 写入的合法变量文件；共享目录中已有值始终优先。 */
+  private createLegacySkillEnvironmentMigrationScript(): string {
+    return [
+      'shared_directory=' + shellQuote(DEFAULT_SKILL_ENV_DIRECTORY),
+      'mkdir -p "$shared_directory"',
+      'for workspace_env_directory in ' + shellQuote(DOCKER_SANDBOX_WORKSPACES_ROOT) + '/*/env; do',
+      '  [ "$workspace_env_directory" = "$shared_directory" ] && continue',
+      '  [ -d "$workspace_env_directory" ] || continue',
+      '  for env_file in "$workspace_env_directory"/*.env; do',
+      '    [ -f "$env_file" ] || continue',
+      '    variable_name=$(basename "$env_file" .env)',
+      '    case "$variable_name" in "" | [0-9]* | *[!A-Za-z0-9_]*) continue ;; esac',
+      '    target="$shared_directory/$variable_name.env"',
+      '    [ -f "$target" ] && continue',
+      '    umask 077',
+      '    cp "$env_file" "$target"',
+      '    chmod 600 "$target"',
+      '  done',
+      'done',
+    ].join('\n');
   }
 
   private createDownloadScript(): string {

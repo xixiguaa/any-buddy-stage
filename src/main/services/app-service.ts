@@ -966,6 +966,30 @@ ${initialPrompt.slice(0, 1000)}
     return record
   }
 
+  /** 移除已从工作区删除的任务产物关联记录。 */
+  async removeTaskArtifact(taskId: string, filePath: string): Promise<void> {
+    let updatedTask: Task | null = null
+    const removed = await this.mutate(state => {
+      const artifacts = state.taskArtifacts || []
+      const nextArtifacts = artifacts.filter(item => item.taskId !== taskId || item.absolutePath !== filePath)
+      if (nextArtifacts.length === artifacts.length) {
+        return false
+      }
+
+      state.taskArtifacts = nextArtifacts
+      const task = state.tasks.find(item => item.id === taskId)
+      if (task) {
+        task.updatedAt = nowIso()
+        updatedTask = { ...task }
+      }
+      return true
+    })
+
+    if (removed && updatedTask) {
+      this.emitTaskRuntimePatch(taskId, { task: updatedTask })
+    }
+  }
+
   /** 获取指定任务绑定的产物记录列表 */
   listTaskArtifacts(taskId: string): TaskArtifactRecord[] {
     return (this.snapshot.taskArtifacts || [])

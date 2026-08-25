@@ -15,6 +15,30 @@ let sandboxCleanupPromise: Promise<void> | undefined
 
 installGlobalErrorHandlers()
 
+/** 退出前只执行一次容器清理，确保固定容器停止后才允许主进程退出。 */
+function stopSandboxBeforeExit(): Promise<void> {
+  if (sandboxCleanupComplete) {
+    return Promise.resolve()
+  }
+  if (!sandboxCleanupPromise) {
+    sandboxCleanupPromise = DockerSandboxBackend.closeGlobalSandbox()
+      .catch(error => {
+        logProcessError({ scope: 'sandbox-cleanup' }, error)
+      })
+      .finally(() => {
+        sandboxCleanupComplete = true
+      })
+  }
+  return sandboxCleanupPromise
+}
+
+/** 拦截 Electron 退出，等待 Docker stop 完成后触发下一次退出。 */
+function deferAppQuitUntilSandboxStopped() {
+  void stopSandboxBeforeExit().finally(() => {
+    app.quit()
+  })
+}
+
 function openMainWindow() {
   mainWindow = createMainWindow()
   mainWindow.on('closed', () => {
@@ -37,19 +61,20 @@ async function bootstrap() {
     if (sandboxCleanupComplete) return
 
     event.preventDefault()
-    if (sandboxCleanupPromise) return
+    deferAppQuitUntilSandboxStopped()
+  })
 
-    sandboxCleanupPromise = DockerSandboxBackend.closeGlobalSandbox()
-      .catch(error => {
-        logProcessError({ scope: 'sandbox-cleanup' }, error)
-      })
-      .finally(() => {
-        sandboxCleanupComplete = true
-        app.quit()
-      })
+  // 某些退出路径会直接进入 will-quit；作为 before-quit 的兜底，避免容器遗留运行。
+  app.on('will-quit', event => {
+    if (sandboxCleanupComplete) return
+
+    event.preventDefault()
+    deferAppQuitUntilSandboxStopped()
   })
 
   await service.init()
+  // 应用启动即恢复固定 Docker 容器：不存在时创建，停止时启动，运行中则直接复用。
+  await DockerSandboxBackend.prewarmGlobalSandbox()
   registerIpcHandlers(service)
 
   bus.on('agent-runs:active-changed', runs => {

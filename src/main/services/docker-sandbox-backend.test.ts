@@ -8,19 +8,21 @@ import {
   resolveDockerWorkspaceDirectoryName,
 } from './docker-sandbox-backend.js';
 
-test('artifact export excludes dependencies and package manager files', () => {
+test('artifact export only allows user delivery formats', () => {
   assert.equal(isAllowedArtifactFile('node_modules/example/package.json'), false);
   assert.equal(isAllowedArtifactFile('nested/node_modules/example/report.pdf'), false);
   assert.equal(isAllowedArtifactFile('package.json'), false);
   assert.equal(isAllowedArtifactFile('package-lock.json'), false);
   assert.equal(isAllowedArtifactFile('pnpm-lock.yaml'), false);
   assert.equal(isAllowedArtifactFile('deliverables/report.pdf'), true);
-  assert.equal(isAllowedArtifactFile('deliverables/data.json'), true);
-  assert.equal(isAllowedArtifactFile('src/main.ts'), true);
-  assert.equal(isAllowedArtifactFile('scripts/setup.js'), true);
-  assert.equal(isAllowedArtifactFile('tools/generate.py'), true);
-  assert.equal(isAllowedArtifactFile('styles/app.css'), true);
-  assert.equal(isAllowedArtifactFile('config/agent.yaml'), true);
+  assert.equal(isAllowedArtifactFile('deliverables/REPORT.DOCX'), true);
+  assert.equal(isAllowedArtifactFile('deliverables/slide.pptx'), true);
+  assert.equal(isAllowedArtifactFile('deliverables/data.json'), false);
+  assert.equal(isAllowedArtifactFile('src/main.ts'), false);
+  assert.equal(isAllowedArtifactFile('scripts/setup.js'), false);
+  assert.equal(isAllowedArtifactFile('tools/generate.py'), false);
+  assert.equal(isAllowedArtifactFile('styles/app.css'), false);
+  assert.equal(isAllowedArtifactFile('config/agent.yaml'), false);
 });
 
 test('local docker passes the upload script as one Docker argument', () => {
@@ -57,20 +59,20 @@ test('virtual workspace paths resolve inside the Docker workspace', () => {
   assert.equal(backendState.toContainerWorkspacePath('//escape.md'), null);
 });
 
-test('每个工作区使用与名称一致的 Docker 文件夹', () => {
+test('每个工作区使用持久 Docker 工作区根目录', () => {
   const backend = new DockerSandboxBackend({ workspaceName: '武松打虎剧本' });
   const backendState = backend as any;
   backendState.containerId = 'sandbox-container';
 
-  assert.equal(resolveContainerWorkspacePath('武松打虎剧本'), '/workspace/武松打虎剧本');
+  assert.equal(resolveContainerWorkspacePath('武松打虎剧本'), '/workspaces/武松打虎剧本');
   assert.equal(
     backendState.toContainerWorkspacePath('/剧本.md'),
-    '/workspace/武松打虎剧本/剧本.md',
+    '/workspaces/武松打虎剧本/剧本.md',
   );
   assert.deepEqual(backendState.buildDockerExecArgs('pwd'), [
     'exec',
     '-w',
-    '/workspace/武松打虎剧本',
+    '/workspaces/武松打虎剧本',
     'sandbox-container',
     'sh',
     '-lc',
@@ -79,17 +81,45 @@ test('每个工作区使用与名称一致的 Docker 文件夹', () => {
   assert.throws(() => resolveContainerWorkspacePath('../other'));
 });
 
-test('同名物理工作区使用 workspace id 哈希生成不同 Docker 文件夹', () => {
+test('workspace id 直接作为持久 Docker 工作区目录名', () => {
   const firstDirectory = resolveDockerWorkspaceDirectoryName('同名剧本', 'workspace-first-id');
   const secondDirectory = resolveDockerWorkspaceDirectoryName('同名剧本', 'workspace-second-id');
 
-  assert.match(firstDirectory, /^同名剧本--[a-f0-9]{10}$/);
-  assert.match(secondDirectory, /^同名剧本--[a-f0-9]{10}$/);
+  assert.equal(firstDirectory, 'workspace-first-id');
+  assert.equal(secondDirectory, 'workspace-second-id');
   assert.notEqual(firstDirectory, secondDirectory);
   assert.equal(
     resolveContainerWorkspacePath('同名剧本', 'workspace-first-id'),
-    `/workspace/${firstDirectory}`,
+    `/workspaces/${firstDirectory}`,
   );
+  assert.equal(
+    resolveContainerWorkspacePath('同名剧本', 'workspace-first-id', 'task-1'),
+    `/workspaces/${firstDirectory}/tasks/task-1`,
+  );
+});
+
+test('技能 Key 写入共享 env 并在每个 workspace 命令前加载', () => {
+  const backend = new DockerSandboxBackend({
+    workspaceName: '共享凭证工作区',
+    workspaceId: 'shared-credential-workspace',
+  });
+  const command = (backend as any).loadPersistentSkillEnvironment('printenv MINIMAX_API_KEY');
+
+  assert.match(command, /export STCLAW_SKILL_ENV_DIRECTORY='\/workspaces\/_shared\/env'/);
+  assert.match(command, /cat > '\/tmp\/stclaw-bin\/stclaw-set-env' <<'EOF'/);
+  assert.match(command, /target="\$directory\/\$key\.env"/);
+  assert.match(command, /for env_directory in '\/workspaces\/_shared\/env' '\/workspaces\/shared-credential-workspace\/env'; do/);
+  assert.match(command, /for env_file in "\$env_directory"\/\*\.env; do/);
+});
+
+test('启动预热时只迁移共享 env 中不存在的旧凭证文件', () => {
+  const backend = new DockerSandboxBackend();
+  const migrationCommand = (backend as any).createLegacySkillEnvironmentMigrationScript();
+
+  assert.match(migrationCommand, /for workspace_env_directory in '\/workspaces'\/\*\/env; do/);
+  assert.match(migrationCommand, /case "\$variable_name" in "" \| \[0-9\]\* \| \*\[!A-Za-z0-9_\]\*\) continue ;; esac/);
+  assert.match(migrationCommand, /\[ -f "\$target" \] && continue/);
+  assert.match(migrationCommand, /chmod 600 "\$target"/);
 });
 
 test('工作区兼容旧 /workspace 路径并统一为虚拟路径', () => {
@@ -128,11 +158,11 @@ test('Shell 命令兼容旧工作区路径且允许工具使用临时绝对路�
   );
   assert.equal(
     backendState.normalizeShellCommand('cat /.system-skill-cache/my-skill/SKILL.md'),
-    `cat ${workspaceRoot}/.system-skill-cache/my-skill/SKILL.md`,
+    `cat ${workspaceRoot}/skills/my-skill/SKILL.md`,
   );
-  assert.equal(
+  assert.match(
     backendState.normalizeShellCommand(`find -L ${workspaceRoot} -maxdepth 1 -not -path ${workspaceRoot}`),
-    `find -P ${workspaceRoot} -maxdepth 1 -not -path ${workspaceRoot}`,
+    /timeout 10s sh -lc .*find -P/,
   );
 
   const spacedBackend = new DockerSandboxBackend({
@@ -279,9 +309,12 @@ test('global sandbox reuses the fixed stopped container and only stops it on clo
   assert.equal(backendState.containerName, 'stclaw-sandbox-global');
   assert.deepEqual(dockerCalls, [
     ['ps', '-q', '--filter', 'name=^/stclaw-sandbox-global$'],
+    ['ps', '-q', '--filter', 'name=^/stclaw-sandbox-global$'],
     ['ps', '-aq', '--filter', 'name=^/stclaw-sandbox-global$'],
     ['inspect', '--format', '{{ index .Config.Labels "stclaw.sandbox.id" }}', 'existing-container'],
     ['start', 'existing-container'],
+    ['inspect', '--format', '{{ index .Config.Labels "stclaw.sandbox.id" }}', 'existing-container'],
+    ['inspect', '--format', '{{ index .Config.Labels "stclaw.sandbox.id" }}', 'existing-container'],
     ['stop', 'existing-container'],
   ]);
 });
@@ -308,10 +341,12 @@ test('global sandbox refuses a same-named container without the global label', a
   assert.deepEqual(dockerCalls, [
     ['ps', '-q', '--filter', 'name=^/stclaw-sandbox-global$'],
     ['inspect', '--format', '{{ index .Config.Labels "stclaw.sandbox.id" }}', 'foreign-container'],
+    ['ps', '-q', '--filter', 'name=^/stclaw-sandbox-global$'],
+    ['inspect', '--format', '{{ index .Config.Labels "stclaw.sandbox.id" }}', 'foreign-container'],
   ]);
 });
 
-test('resetWorkspace clears only the container workspace contents', async () => {
+test('resetWorkspace keeps persistent task workspace contents', async () => {
   const backend = new DockerSandboxBackend({ sandboxId: 'global' });
   const backendState = backend as any;
   const dockerCalls: string[][] = [];
@@ -327,15 +362,7 @@ test('resetWorkspace clears only the container workspace contents', async () => 
 
   await backend.resetWorkspace();
 
-  assert.deepEqual(dockerCalls, [[
-    'exec',
-    '-w',
-    '/workspace',
-    'sandbox-container',
-    'sh',
-    '-lc',
-    backendState.loadPersistentSkillEnvironment('find . -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +'),
-  ]]);
+  assert.deepEqual(dockerCalls, []);
 });
 
 test('removeWorkspaceDirectory removes only the selected Docker workspace directory', async () => {
@@ -357,11 +384,11 @@ test('removeWorkspaceDirectory removes only the selected Docker workspace direct
   assert.deepEqual(dockerCalls, [[
     'exec',
     '-w',
-    '/workspace',
+    '/workspaces',
     'sandbox-container',
     'sh',
     '-lc',
-    backendState.loadPersistentSkillEnvironment("rm -rf -- '/workspace/retained-local-workspace'"),
+    backendState.loadPersistentSkillEnvironment("rm -rf -- '/workspaces/retained-local-workspace'"),
   ]]);
 });
 
@@ -376,9 +403,9 @@ test('downloadWorkspaceFiles returns Docker workspace paths and continues after 
   backendState.executor = {
     async runDocker(args: string[]) {
       const command = args.at(-1);
-      if (command?.endsWith('find . -type f -print0')) {
+      if (command?.includes('timeout 10s find -P . -type f -print0')) {
         return {
-          stdout: './deliverables/ok.txt\0./deliverables/too-large.bin\0./src/result.ts\0',
+          stdout: './deliverables/ok.pdf\0./deliverables/second.docx\0./deliverables/third.pptx\0',
           stderr: '',
           exitCode: 0,
           truncated: false,
@@ -391,9 +418,9 @@ test('downloadWorkspaceFiles returns Docker workspace paths and continues after 
       }
 
       const filePath = downloadAttempts === 1
-        ? '/workspace/deliverables/ok.txt'
-        : '/workspace/src/result.ts';
-      const content = downloadAttempts === 1 ? 'ok' : 'export const result = true';
+        ? '/workspace/deliverables/ok.pdf'
+        : '/workspace/deliverables/third.pptx';
+      const content = downloadAttempts === 1 ? 'ok' : 'third';
       return {
         stdout: 'OK|' + downloadPath(filePath) + '|' + downloadContent(content) + '\n',
         stderr: '',
@@ -408,18 +435,18 @@ test('downloadWorkspaceFiles returns Docker workspace paths and continues after 
 
   assert.equal(downloadAttempts, 3);
   assert.deepEqual(files[0], {
-    path: '/workspace/deliverables/ok.txt',
+    path: '/workspace/deliverables/ok.pdf',
     content: new Uint8Array(Buffer.from('ok')),
     error: null,
   });
   assert.deepEqual(files[1], {
-    path: '/workspace/deliverables/too-large.bin',
+    path: '/workspace/deliverables/second.docx',
     content: null,
     error: 'invalid_path',
   });
   assert.deepEqual(files[2], {
-    path: '/workspace/src/result.ts',
-    content: new Uint8Array(Buffer.from('export const result = true')),
+    path: '/workspace/deliverables/third.pptx',
+    content: new Uint8Array(Buffer.from('third')),
     error: null,
   });
 });
@@ -434,12 +461,12 @@ test('downloadWorkspaceFiles retains the total transfer limit across individual 
   backendState.executor = {
     async runDocker(args: string[]) {
       const command = args.at(-1);
-      if (command?.endsWith('find . -type f -print0')) {
-        return { stdout: './one.txt\0./two.txt\0', stderr: '', exitCode: 0, truncated: false };
+      if (command?.includes('timeout 10s find -P . -type f -print0')) {
+        return { stdout: './one.pdf\0./two.pdf\0', stderr: '', exitCode: 0, truncated: false };
       }
 
       downloadAttempts += 1;
-      const filePath = '/workspace/' + (downloadAttempts === 1 ? 'one.txt' : 'two.txt');
+      const filePath = '/workspace/' + (downloadAttempts === 1 ? 'one.pdf' : 'two.pdf');
       return {
         stdout: 'OK|' + Buffer.from(filePath).toString('base64') + '|' + Buffer.from(content).toString('base64') + '\n',
         stderr: '',
@@ -454,7 +481,7 @@ test('downloadWorkspaceFiles retains the total transfer limit across individual 
 
   assert.equal(downloadAttempts, 2);
   assert.equal(files[0].error, null);
-  assert.equal(files[1].path, '/workspace/two.txt');
+  assert.equal(files[1].path, '/workspace/two.pdf');
   assert.equal(files[1].content, null);
   assert.equal(files[1].error, 'invalid_path');
 });

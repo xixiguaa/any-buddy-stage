@@ -1,8 +1,10 @@
 import { createMiddleware, tool } from 'langchain';
 import { ChatOpenAI } from '@langchain/openai';
 import { createDeepAgent, LocalShellBackend, registerHarnessProfile } from 'deepagents/node';
+import { Buffer } from 'node:buffer';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { cp, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
@@ -298,13 +300,103 @@ import { CONFIG_DIR_NAME } from '../../shared/constants.js';
  */
 type WorkspaceFileSnapshot = Record<string, Uint8Array>;
 type SandboxArtifactBackend = Pick<DockerSandboxBackendInstance, 'downloadWorkspaceFiles'> & {
+  downloadFiles?: DockerSandboxBackendInstance['downloadFiles'];
   getContainerWorkspaceRoot?: () => string;
 };
+
+/** 沙箱向宿主机提交成果时使用的显式变更清单。 */
+export type FileChange = {
+  type: 'create' | 'modify' | 'rename' | 'delete';
+  sourcePath?: string;
+  targetPath: string;
+  baselineHash?: string;
+};
+
+type SandboxArtifactFile = {
+  containerPath: string;
+  virtualPath: string;
+  relativePath: string;
+  content: Uint8Array;
+};
+
+type SandboxOutputSyncResult = {
+  exportedPaths: string[];
+  conflicts: string[];
+};
+
+const SANDBOX_FILE_CHANGE_MANIFEST = '/.stclaw-file-changes.json';
+
+const workspacePathLocks = new Map<string, Promise<void>>();
 
 /** 比较文件原始字节，避免文本解码破坏二进制产物。 */
 function fileContentEquals(left: Uint8Array, right: Uint8Array) {
   if (left.byteLength !== right.byteLength) return false;
   return left.every((value, index) => value === right[index]);
+}
+
+/** 使用内容哈希确认宿主机文件未被用户或其它 task 修改。 */
+function hashFileContent(content: Uint8Array): string {
+  return createHash('sha256').update(content).digest('hex');
+}
+
+async function readFileIfExists(filePath: string): Promise<Uint8Array | undefined> {
+  try {
+    return new Uint8Array(await readFile(filePath));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
+}
+
+/** 同一目标路径的写入和改名串行，任务之间不会锁住整个工作区。 */
+async function withWorkspacePathLocks<T>(paths: string[], operation: () => Promise<T>): Promise<T> {
+  const lockPaths = Array.from(new Set(paths.map(filePath => path.resolve(filePath)))).sort();
+  const releases: Array<() => void> = [];
+
+  try {
+    for (const lockPath of lockPaths) {
+      const previous = workspacePathLocks.get(lockPath) ?? Promise.resolve();
+      let release: () => void = () => undefined;
+      const hold = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      const current = previous.catch(() => undefined).then(() => hold);
+      workspacePathLocks.set(lockPath, current);
+      await previous.catch(() => undefined);
+      releases.push(() => {
+        release();
+        if (workspacePathLocks.get(lockPath) === current) {
+          workspacePathLocks.delete(lockPath);
+        }
+      });
+    }
+    return await operation();
+  } finally {
+    for (const release of releases.reverse()) {
+      release();
+    }
+  }
+}
+
+/** 在同一目录中写入临时文件后原子替换目标文件，避免中断时留下半成品。 */
+async function writeFileAtomically(filePath: string, content: Uint8Array): Promise<void> {
+  await mkdir(path.dirname(filePath), { recursive: true });
+  const temporaryPath = path.join(
+    path.dirname(filePath),
+    `.${path.basename(filePath)}.stclaw-${randomUUID()}.tmp`,
+  );
+  try {
+    await writeFile(temporaryPath, content);
+    await rename(temporaryPath, filePath);
+  } catch (error) {
+    // 临时文件不属于用户成果；写入失败时保留原目标文件，不进行关联删除。
+    try {
+      if (await readFileIfExists(temporaryPath)) await unlink(temporaryPath);
+    } catch {
+      // 清理临时文件失败不应覆盖原始写入异常。
+    }
+    throw error;
+  }
 }
 
 async function loadInitialWorkspaceFiles(rootDir: string, maxFiles = 2000, maxFileSize = 2 * 1024 * 1024): Promise<WorkspaceFileSnapshot> {
@@ -348,7 +440,7 @@ async function loadInitialWorkspaceFiles(rootDir: string, maxFiles = 2000, maxFi
 /**
  * 提取沙盒内可回传的产物，统一完成路径与二进制内容规范化。
  */
-async function collectSandboxArtifactFiles(backend: SandboxArtifactBackend) {
+async function collectSandboxArtifactFiles(backend: SandboxArtifactBackend): Promise<SandboxArtifactFile[]> {
   const downloaded = await backend.downloadWorkspaceFiles();
   return downloaded.flatMap(item => {
     if (item.error || item.content === null || item.content === undefined) return [];
@@ -368,6 +460,112 @@ async function collectSandboxArtifactFiles(backend: SandboxArtifactBackend) {
       : item.content;
     return [{ containerPath, virtualPath, relativePath, content }];
   });
+}
+
+/** 将沙箱相对路径安全映射为物理工作区路径。 */
+function resolveWorkspaceArtifactPath(rootDir: string, relativePath: string): string | null {
+  const resolvedRootDir = path.resolve(rootDir);
+  const destPath = path.resolve(resolvedRootDir, relativePath);
+  const destinationRelativePath = path.relative(resolvedRootDir, destPath);
+  if (
+    destinationRelativePath === '..'
+    || destinationRelativePath.startsWith(`..${path.sep}`)
+    || path.isAbsolute(destinationRelativePath)
+  ) {
+    return null;
+  }
+  return destPath;
+}
+
+/** 读取 Agent 显式提交的改名/删除清单；缺失或无效时仅回传新增、修改成果。 */
+async function readSandboxFileChanges(backend: SandboxArtifactBackend): Promise<FileChange[]> {
+  if (!backend.downloadFiles) return [];
+  try {
+    const [manifest] = await backend.downloadFiles([SANDBOX_FILE_CHANGE_MANIFEST]);
+    if (!manifest || manifest.error || !manifest.content) return [];
+    const raw = Buffer.from(manifest.content).toString('utf8');
+    const parsed = JSON.parse(raw) as { changes?: unknown };
+    if (!Array.isArray(parsed.changes)) return [];
+
+    return parsed.changes.flatMap((candidate): FileChange[] => {
+      if (!candidate || typeof candidate !== 'object') return [];
+      const change = candidate as Partial<FileChange>;
+      const type = change.type;
+      if ((type !== 'rename' && type !== 'delete') || typeof change.targetPath !== 'string') return [];
+      if (type === 'rename' && typeof change.sourcePath !== 'string') return [];
+      const paths = [change.targetPath, ...(change.sourcePath ? [change.sourcePath] : [])];
+      if (paths.some(filePath => !isAllowedArtifactFile(filePath) || filePath.startsWith('/') || filePath.split('/').includes('..'))) {
+        return [];
+      }
+      if (type === 'rename' && change.sourcePath === change.targetPath) return [];
+      return [{
+        type,
+        ...(change.sourcePath ? { sourcePath: change.sourcePath } : {}),
+        targetPath: change.targetPath,
+        ...(typeof change.baselineHash === 'string' ? { baselineHash: change.baselineHash } : {}),
+      }];
+    });
+  } catch (error) {
+    console.warn('[DeepAgentBackend] 读取成果变更清单失败，本轮不会同步删除:', error);
+    return [];
+  }
+}
+
+/** 根据本轮快照与 Agent 显式清单生成同步计划；容器文件消失不会自行删除宿主机文件。 */
+function buildArtifactChangeManifest(
+  baselineFiles: WorkspaceFileSnapshot,
+  sandboxFiles: SandboxArtifactFile[],
+  explicitChanges: FileChange[],
+): FileChange[] {
+  const explicitRenames = new Map(
+    explicitChanges
+      .filter(change => change.type === 'rename' && change.sourcePath)
+      .map(change => [change.targetPath, change]),
+  );
+  const changes: FileChange[] = [];
+
+  for (const artifact of sandboxFiles) {
+    const baselineContent = baselineFiles[artifact.virtualPath];
+    if (baselineContent && fileContentEquals(baselineContent, artifact.content)) continue;
+
+    const explicitRename = explicitRenames.get(artifact.relativePath);
+    if (explicitRename) {
+      const sourceVirtualPath = `/${explicitRename.sourcePath}`;
+      const sourceBaseline = baselineFiles[sourceVirtualPath];
+      if (sourceBaseline) {
+        changes.push({
+          type: 'rename',
+          sourcePath: explicitRename.sourcePath,
+          targetPath: artifact.relativePath,
+          baselineHash: hashFileContent(sourceBaseline),
+        });
+        continue;
+      }
+    }
+
+    if (baselineContent) {
+      changes.push({
+        type: 'modify',
+        targetPath: artifact.relativePath,
+        baselineHash: hashFileContent(baselineContent),
+      });
+      continue;
+    }
+
+    changes.push({ type: 'create', targetPath: artifact.relativePath });
+  }
+  for (const change of explicitChanges) {
+    if (change.type !== 'delete') continue;
+    if (sandboxFiles.some(artifact => artifact.relativePath === change.targetPath)) continue;
+    const baselineContent = baselineFiles[`/${change.targetPath}`];
+    if (!baselineContent) continue;
+    changes.push({
+      type: 'delete',
+      targetPath: change.targetPath,
+      baselineHash: hashFileContent(baselineContent),
+    });
+  }
+  return changes;
 }
 
 /**
@@ -439,7 +637,7 @@ async function mirrorSkillIntoRemoteSandboxBackend(
 }
 
 /**
- * 将本地 Docker 沙箱运行完成后的新增/修改产物文件导出同步到物理工作区
+ * 将本地 Docker 沙箱运行完成后的新增、修改及删除产物同步到物理工作区
  * 
  * @param backend 远程 Docker 沙盒后端
  * @param rootDir 工作区物理根目录
@@ -455,51 +653,109 @@ export async function exportSandboxOutputsToWorkspace(
   appService?: AppService,
   taskId?: string,
   workspaceId?: string,
-) {
-  const exportedPaths: string[] = [];
+): Promise<SandboxOutputSyncResult> {
+  const result: SandboxOutputSyncResult = { exportedPaths: [], conflicts: [] };
   // 工作区已开始删除时，不允许运行结束后的产物重新写回。
   if (workspaceId && appService && !appService.isWorkspaceActive(workspaceId)) {
-    return exportedPaths;
+    return result;
   }
   try {
-    for (const { virtualPath, relativePath, content } of await collectSandboxArtifactFiles(backend)) {
-      const baselineContent = baselineFiles[virtualPath];
-      // 仅当文件属于新创建，或内容相比本轮容器执行前被修改时，才同步输出到物理工作区。
-      if (baselineContent === undefined || !fileContentEquals(baselineContent, content)) {
-        const resolvedRootDir = path.resolve(rootDir);
-        const destPath = path.resolve(resolvedRootDir, relativePath);
-        const destinationRelativePath = path.relative(resolvedRootDir, destPath);
-        // 防止沙盒内的异常路径突破工作区边界。
-        if (destinationRelativePath.startsWith('..') || path.isAbsolute(destinationRelativePath)) {
-          console.warn('[DeepAgentBackend] 忽略越界的远程沙盒输出路径:', virtualPath);
-          continue;
+    const sandboxFiles = await collectSandboxArtifactFiles(backend);
+    const explicitChanges = await readSandboxFileChanges(backend);
+    const changes = buildArtifactChangeManifest(baselineFiles, sandboxFiles, explicitChanges);
+    for (const change of changes) {
+      if (workspaceId && appService && !appService.isWorkspaceActive(workspaceId)) return result;
+      const artifact = sandboxFiles.find(item => item.relativePath === change.targetPath);
+      const targetPath = resolveWorkspaceArtifactPath(rootDir, change.targetPath);
+      const sourcePath = change.sourcePath
+        ? resolveWorkspaceArtifactPath(rootDir, change.sourcePath)
+        : undefined;
+      if ((change.type !== 'delete' && !artifact) || !targetPath || (change.sourcePath && !sourcePath)) {
+        console.warn('[DeepAgentBackend] 忽略无效的成果变更清单项:', change);
+        continue;
+      }
+
+      await withWorkspacePathLocks([targetPath, ...(sourcePath ? [sourcePath] : [])], async () => {
+        const hostTargetContent = await readFileIfExists(targetPath);
+        const hostSourceContent = sourcePath ? await readFileIfExists(sourcePath) : undefined;
+        const baselineMatchesSource = !change.baselineHash
+          || (hostSourceContent !== undefined && hashFileContent(hostSourceContent) === change.baselineHash);
+        const baselineMatchesTarget = !change.baselineHash
+          || (hostTargetContent !== undefined && hashFileContent(hostTargetContent) === change.baselineHash);
+
+        if (change.type === 'delete') {
+          if (!baselineMatchesTarget) {
+            result.conflicts.push(targetPath);
+            console.warn('[DeepAgentBackend] 待删除的宿主机文件已变化，拒绝删除:', targetPath);
+            return;
+          }
+          try {
+            if (hostTargetContent) await unlink(targetPath);
+            if (appService && taskId && (!workspaceId || appService.isWorkspaceActive(workspaceId))) {
+              await appService.removeTaskArtifact(taskId, targetPath);
+            }
+          } catch (error) {
+            console.warn('[DeepAgentBackend] 按显式清单删除成果失败:', { change, targetPath, error });
+          }
+          return;
         }
-        if (workspaceId && appService && !appService.isWorkspaceActive(workspaceId)) {
-          return exportedPaths;
+
+        const artifactContent = artifact!.content;
+
+        if (change.type === 'modify' && !baselineMatchesTarget) {
+          result.conflicts.push(targetPath);
+          console.warn('[DeepAgentBackend] 宿主机文件已被其它操作修改，拒绝覆盖:', targetPath);
+          return;
         }
+        if (change.type === 'create' && hostTargetContent && !fileContentEquals(hostTargetContent, artifactContent)) {
+          result.conflicts.push(targetPath);
+          console.warn('[DeepAgentBackend] 新建成果的目标路径已存在且内容不同，拒绝覆盖:', targetPath);
+          return;
+        }
+        if (change.type === 'rename') {
+          if (!baselineMatchesSource) {
+            result.conflicts.push(sourcePath!);
+            console.warn('[DeepAgentBackend] 改名前的宿主机文件已变化，拒绝删除:', sourcePath);
+            return;
+          }
+          if (hostTargetContent && !fileContentEquals(hostTargetContent, artifactContent)) {
+            result.conflicts.push(targetPath);
+            console.warn('[DeepAgentBackend] 改名目标已被其它操作占用，拒绝覆盖:', targetPath);
+            return;
+          }
+        }
+
         try {
-          await mkdir(path.dirname(destPath), { recursive: true });
-          await writeFile(destPath, content);
-          exportedPaths.push(destPath);
-          if (appService && taskId && (!workspaceId || appService.isWorkspaceActive(workspaceId))) {
-            await appService.recordTaskArtifact(taskId, destPath);
+          if (!hostTargetContent || !fileContentEquals(hostTargetContent, artifactContent)) {
+            await writeFileAtomically(targetPath, artifactContent);
+          }
+          // 仅来自显式 rename 变更清单的源文件允许删除；成功写入新文件后才执行。
+          if (change.type === 'rename' && sourcePath && sourcePath !== targetPath) {
+            await unlink(sourcePath);
           }
         } catch (error) {
-          // 单个主机文件写入或产物登记失败不能阻断其它 Docker 产物回传。
-          console.warn('[DeepAgentBackend] 导出单个 Docker 沙箱产物失败，继续处理其它文件:', {
-            virtualPath,
-            destPath,
-            error,
-          });
-          continue;
+          console.warn('[DeepAgentBackend] 写入 Docker 成果失败，未执行关联删除:', { change, targetPath, error });
+          return;
         }
-        console.debug('[DeepAgentBackend] 沙盒完成，导出写入新文件到工作区并关联任务:', destPath);
-      }
+
+        result.exportedPaths.push(targetPath);
+        try {
+          if (appService && taskId && (!workspaceId || appService.isWorkspaceActive(workspaceId))) {
+            await appService.recordTaskArtifact(taskId, targetPath);
+            if (change.type === 'rename' && sourcePath) {
+              await appService.removeTaskArtifact(taskId, sourcePath);
+            }
+          }
+        } catch (error) {
+          // 文件已原子写入；任务产物索引失败仅记录日志，不回滚用户成果。
+          console.warn('[DeepAgentBackend] 更新任务成果索引失败:', { targetPath, error });
+        }
+      });
     }
   } catch (error) {
     console.warn('[DeepAgentBackend] 导出本地 Docker 沙箱输出物到工作区失败:', error);
   }
-  return exportedPaths;
+  return result;
 }
 
 /** 应用全局配置/数据目录名称 */
@@ -964,9 +1220,12 @@ export class DeepAgentExecutor implements AgentExecutor {
         '---',
         '【文件生成规范（必须严格遵守）】：',
         '1. 当前运行位于独立的本地 Docker 沙箱。创建、修改、生成或导出文件时，必须通过工具在沙箱内完成，禁止将执行过程视为对物理工作区的直接写入。',
-        '2. 沙箱运行成功结束后，应用会自动将新增或修改的普通文件同步到工作区；不得在未成功调用工具的情况下虚构文件产物。',
+        '2. 沙箱运行成功结束后，应用只会回传 .docx、.xlsx、.pptx、.pdf、.jpeg/.jpg、.png、.mp4（大小写不敏感）；.js、.py、日志和依赖文件仅保留在 task 目录供后续参考，不得作为成果宣称已交付。',
         '3. 文件工具统一使用虚拟路径（如 /deliverables/report.md），禁止传入 /workspace/...；Shell 当前目录已是独立工作区，只能使用相对路径（如 deliverables/report.md）。',
-        `4. 工具调用仍只使用 Docker 虚拟路径或相对路径；应用同步完成后，最终回复必须报告真实本地绝对路径，工作区根目录为：${backendRootDir}。禁止向用户展示 /workspace/... 等 Docker 路径。`,
+        '4. 用户要求修改、完善、继续编辑、改名或调整已有文件时，必须先用 ls 或 glob 确认唯一的原文件；内容修改应直接 edit_file 原路径，改名必须使用 mv 原路径 新路径，禁止复制后保留原文件。',
+        '5. 若未找到原文件或匹配到多个候选文件，必须向用户澄清，不能自行新建替代文件；用户未明确要求修改已有文件时，应视为新建文件，不得删除或覆盖已有文件。',
+        '6. 发生改名或删除时，成功执行 mv/rm 后必须写入 /.stclaw-file-changes.json，格式为 {"changes":[{"type":"rename","sourcePath":"初稿.docx","targetPath":"终稿.docx"}]} 或 {"changes":[{"type":"delete","targetPath":"旧文件.docx"}]}；未提交该清单时应用不会删除宿主机文件。',
+        `7. 工具调用仍只使用 Docker 虚拟路径或相对路径；应用同步完成后，最终回复必须报告真实本地绝对路径，工作区根目录为：${backendRootDir}。禁止向用户展示 /workspace/... 等 Docker 路径。`,
       ].join('\n')
       : [
         '2. 严禁在未真正发起工具调用生成物理文件的情况下，口头虚构或声称“文件已成功生成”。',
@@ -1484,14 +1743,24 @@ export class DeepAgentExecutor implements AgentExecutor {
       if (!finalMessage) {
         return false;
       }
+      const deliveryValidationMessages: string[] = [];
       if (fileWriteRequired && !hasSkillConfigurationIssue && !hasSuccessfulRequiredFileWrite) {
-        throw new Error('用户明确要求生成文件，但本轮未检测到 write_file 或 edit_file 的成功结果。');
+        // 文件未写入时作为正常对话结束，避免将可重试的交付校验标记为运行异常。
+        deliveryValidationMessages.push(
+          '本轮未能确认文件已成功生成或保存：未检测到 write_file 或 edit_file 的成功结果。请检查工具执行结果后重试。',
+        );
       }
       if (videoGenerationRequired && !hasSkillConfigurationIssue && !hasSuccessfulVideoGeneration) {
-        throw new Error('用户要求生成视频，但模型在一次自动纠偏后仍未返回有效的视频生成任务 ID、视频 URL 或视频工具成功结果。');
+        // 视频生成未获得有效凭据时同样正常回复，防止外层将其展示为异常堆栈。
+        deliveryValidationMessages.push(
+          '本轮未能确认视频已成功生成：自动纠偏后仍未获得有效的视频任务 ID、视频 URL 或视频工具成功结果。请稍后重试。',
+        );
       }
 
-      let completedMessage = failedToolSummaries.length > 0
+      // 交付校验失败时不沿用模型可能误报“已完成”的回复，改为明确的用户提示。
+      let completedMessage = deliveryValidationMessages.length > 0
+        ? deliveryValidationMessages.join('\n\n')
+        : failedToolSummaries.length > 0
         ? [
           `工具执行失败原因：\n${failedToolSummaries.map(item => `- ${item}`).join('\n')}`,
           finalMessage,
@@ -1532,7 +1801,7 @@ export class DeepAgentExecutor implements AgentExecutor {
       };
 
       if (isSandbox && isDockerSandboxBackend(backend)) {
-        const exportedPaths = await exportSandboxOutputsToWorkspace(
+        const { exportedPaths, conflicts } = await exportSandboxOutputsToWorkspace(
           backend,
           backendRootDir,
           sandboxOutputBaseline,
@@ -1545,6 +1814,12 @@ export class DeepAgentExecutor implements AgentExecutor {
           completedMessage = [
             completedMessage,
             `已同步到本地工作区：\n${exportedPaths.map(filePath => `- \`${filePath}\``).join('\n')}`,
+          ].join('\n\n');
+        }
+        if (conflicts.length > 0) {
+          completedMessage = [
+            completedMessage,
+            `以下成果在同步前已被其它操作修改，未覆盖：\n${conflicts.map(filePath => `- \`${filePath}\``).join('\n')}`,
           ].join('\n\n');
         }
       }
@@ -1840,19 +2115,22 @@ export class DeepAgentExecutor implements AgentExecutor {
     }
 
     const sandboxLease = await DockerSandboxBackend.createRunSandbox(
-      context.run.id,
+      context.task.id,
       workspaceName,
       workspaceId,
       signal,
     );
     const { backend } = sandboxLease;
     const initialFiles = await loadInitialWorkspaceFiles(rootDir);
-    const initialFileUploads: Array<[string, Uint8Array]> = Object.entries(initialFiles);
+    const initialFileUploads: Array<[string, Uint8Array]> = [
+      ...Object.entries(initialFiles),
+      // 每轮清空旧变更清单，删除/改名必须由本轮 Agent 显式提交。
+      [SANDBOX_FILE_CHANGE_MANIFEST, new TextEncoder().encode('{"changes":[]}')],
+    ];
 
     try {
-      // 每个运行仍在上传前清空工作目录，确保容器内只有本轮文件。
-      await backend.resetWorkspace();
-      const uploadResults = await backend.uploadFiles(initialFileUploads);
+      // task 目录会跨多轮保留；每轮以宿主机为准刷新最新文件，脚本等辅助文件只留在容器内供后续参考。
+      const uploadResults = await backend.syncWorkspaceFiles(initialFileUploads);
       const failedUploads = uploadResults.filter(item => item.error);
       if (failedUploads.length > 0) {
         throw new Error('本地 Docker 沙箱初始化文件上传失败：' + failedUploads.map(item => item.path).join(', '));
@@ -1862,7 +2140,7 @@ export class DeepAgentExecutor implements AgentExecutor {
       throw error;
     }
 
-    console.debug('[DeepAgentBackend] 使用全局本地 Docker 沙箱', {
+    console.debug('[DeepAgentBackend] 使用持久 Docker task 工作目录', {
       runId: context.run.id,
       taskId: context.task.id,
       permissionMode: context.task.permissionMode,

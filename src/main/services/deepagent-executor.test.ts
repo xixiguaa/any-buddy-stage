@@ -130,17 +130,17 @@ test('single artifact host write failure does not block later exports', async (t
   const backend = {
     async downloadWorkspaceFiles() {
       return [
-        { path: '/workspace/blocked-parent/child.txt', content: encode('mkdir failure'), error: null },
+        { path: '/workspace/blocked-parent/child.pdf', content: encode('mkdir failure'), error: null },
         { path: '/workspace/write-fail', content: encode('write failure'), error: null },
-        { path: '/workspace/record-fail.txt', content: encode('record failure'), error: null },
-        { path: '/workspace/deliverables/after.txt', content: encode('exported'), error: null },
+        { path: '/workspace/record-fail.pdf', content: encode('record failure'), error: null },
+        { path: '/workspace/deliverables/after.pdf', content: encode('exported'), error: null },
       ];
     },
   };
   const recordedArtifacts: string[] = [];
   const appService = {
     async recordTaskArtifact(_taskId: string, destPath: string) {
-      if (destPath.endsWith('record-fail.txt')) {
+      if (destPath.endsWith('record-fail.pdf')) {
         throw new Error('record failure');
       }
       recordedArtifacts.push(destPath);
@@ -149,9 +149,9 @@ test('single artifact host write failure does not block later exports', async (t
 
   await exportSandboxOutputsToWorkspace(backend, workspacePath, {}, appService as any, 'task-1');
 
-  assert.equal(await readFile(path.join(workspacePath, 'record-fail.txt'), 'utf8'), 'record failure');
-  assert.equal(await readFile(path.join(workspacePath, 'deliverables', 'after.txt'), 'utf8'), 'exported');
-  assert.deepEqual(recordedArtifacts, [path.join(workspacePath, 'deliverables', 'after.txt')]);
+  assert.equal(await readFile(path.join(workspacePath, 'record-fail.pdf'), 'utf8'), 'record failure');
+  assert.equal(await readFile(path.join(workspacePath, 'deliverables', 'after.pdf'), 'utf8'), 'exported');
+  assert.deepEqual(recordedArtifacts, [path.join(workspacePath, 'deliverables', 'after.pdf')]);
 });
 
 test('stripThinkingContent removes complete and incomplete think blocks', () => {
@@ -182,18 +182,18 @@ test('stripThinkingContent handles multiline and attributed think blocks', () =>
 
 test('Docker 产物路径会映射为真实本地工作区路径', () => {
   const workspacePath = path.join(os.tmpdir(), 'stclaw-workspace', '2026-08-11 16-56-15');
-  const localPath = path.join(path.resolve(workspacePath), 'deliverables', 'xxxx.md');
+  const localPath = path.join(path.resolve(workspacePath), 'deliverables', 'xxxx.docx');
 
   assert.equal(
     normalizeSandboxOutputPaths(
-      '产物已保存到 /workspace/2026-08-11-16-56-15--abc123/deliverables/xxxx.md',
+      '产物已保存到 /workspace/2026-08-11-16-56-15--abc123/deliverables/xxxx.docx',
       workspacePath,
       '/workspace/2026-08-11-16-56-15--abc123',
     ),
     `产物已保存到 ${localPath}`,
   );
   assert.equal(
-    normalizeSandboxOutputPaths('旧路径：/workspace/deliverables/xxxx.md', workspacePath),
+    normalizeSandboxOutputPaths('旧路径：/workspace/deliverables/xxxx.docx', workspacePath),
     `旧路径：${localPath}`,
   );
 });
@@ -206,7 +206,7 @@ test('第二次改写同路径产物时，按容器执行前快照同步到主�
 
   const encode = (value: string) => new TextEncoder().encode(value);
   const sandboxFiles = new Map<string, Uint8Array>([
-    ['/workspace/孙悟空大闹天宫剧本.md', encode('第一版')],
+    ['/workspace/孙悟空大闹天宫剧本.docx', encode('第一版')],
   ]);
   const backend = {
     async downloadWorkspaceFiles() {
@@ -219,13 +219,81 @@ test('第二次改写同路径产物时，按容器执行前快照同步到主�
   };
 
   // 首轮产物已存在于复用容器；第二轮改写后仍应回传到物理工作区。
+  await writeFile(path.join(workspacePath, '孙悟空大闹天宫剧本.docx'), '第一版');
   const beforeSecondRun = await captureSandboxArtifactSnapshot(backend, {});
-  sandboxFiles.set('/workspace/孙悟空大闹天宫剧本.md', encode('第二版'));
+  sandboxFiles.set('/workspace/孙悟空大闹天宫剧本.docx', encode('第二版'));
 
   await exportSandboxOutputsToWorkspace(backend, workspacePath, beforeSecondRun);
 
   assert.equal(
-    await readFile(path.join(workspacePath, '孙悟空大闹天宫剧本.md'), 'utf8'),
+    await readFile(path.join(workspacePath, '孙悟空大闹天宫剧本.docx'), 'utf8'),
     '第二版',
   );
+});
+
+test('Docker 沙箱按显式清单改名产物时删除工作区中的原文件及其关联记录', async (t) => {
+  const workspacePath = await mkdtemp(path.join(os.tmpdir(), 'stclaw-artifact-rename-'));
+  t.after(async () => {
+    await rm(workspacePath, { recursive: true, force: true });
+  });
+
+  const oldFilePath = path.join(workspacePath, '初稿.docx');
+  await writeFile(oldFilePath, '初稿内容');
+  const encode = (value: string) => new TextEncoder().encode(value);
+  const removedArtifacts: string[] = [];
+  const backend = {
+    async downloadWorkspaceFiles() {
+      return [{ path: '/workspace/终稿.docx', content: encode('终稿内容'), error: null }];
+    },
+    async downloadFiles() {
+      return [{
+        path: '/.stclaw-file-changes.json',
+        content: encode('{"changes":[{"type":"rename","sourcePath":"初稿.docx","targetPath":"终稿.docx"}]}'),
+        error: null,
+      }];
+    },
+  };
+  const appService = {
+    isWorkspaceActive: () => true,
+    async recordTaskArtifact() {},
+    async removeTaskArtifact(_taskId: string, filePath: string) {
+      removedArtifacts.push(filePath);
+    },
+  };
+
+  await exportSandboxOutputsToWorkspace(
+    backend,
+    workspacePath,
+    { '/初稿.docx': encode('初稿内容') },
+    appService as any,
+    'task-1',
+    'workspace-1',
+  );
+
+  await assert.rejects(readFile(oldFilePath, 'utf8'), { code: 'ENOENT' });
+  assert.equal(await readFile(path.join(workspacePath, '终稿.docx'), 'utf8'), '终稿内容');
+  assert.deepEqual(removedArtifacts, [oldFilePath]);
+});
+
+test('宿主机文件在 Docker 运行期间被修改时不删除原文件', async (t) => {
+  const workspacePath = await mkdtemp(path.join(os.tmpdir(), 'stclaw-artifact-delete-conflict-'));
+  t.after(async () => {
+    await rm(workspacePath, { recursive: true, force: true });
+  });
+
+  const oldFilePath = path.join(workspacePath, '原文件.docx');
+  await writeFile(oldFilePath, '用户手动修改后的内容');
+  const encode = (value: string) => new TextEncoder().encode(value);
+  const backend = {
+    async downloadWorkspaceFiles() {
+      return [{ path: '/workspace/新文件.docx', content: encode('沙箱生成内容'), error: null }];
+    },
+  };
+
+  await exportSandboxOutputsToWorkspace(backend, workspacePath, {
+    '/原文件.docx': encode('沙箱执行前内容'),
+  });
+
+  assert.equal(await readFile(oldFilePath, 'utf8'), '用户手动修改后的内容');
+  assert.equal(await readFile(path.join(workspacePath, '新文件.docx'), 'utf8'), '沙箱生成内容');
 });
