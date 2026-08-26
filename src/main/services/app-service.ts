@@ -9,6 +9,7 @@ import { AppStateRepository } from '../repositories/app-state-repository.js'
 import { createDefaultState } from '../state/default-state.js'
 import { DEFAULT_EXPERTS, DEFAULT_EXPERT_TEAMS } from '../../renderer/data/experts.js'
 import { OpenAIModelService } from './openai-model-service.js'
+import { DockerSandboxBackend } from './docker-sandbox-backend.js'
 import { ChatOpenAI } from '@langchain/openai'
 import type {
   AgentEvent,
@@ -156,6 +157,10 @@ export class AppService {
    */
   async init() {
     this.state = await this.repository.load(createDefaultState())
+    // 水合系统设置中的最大任务并发数到 Docker 沙箱信号量
+    if (this.state.settings?.maxConcurrentRuns) {
+      DockerSandboxBackend.configureMaxConcurrentTasks(this.state.settings.maxConcurrentRuns)
+    }
     const workspaceNamesChanged = this.normalizeWorkspaceNames()
     await this.ensureDefaultSkills()
     await this.ensureDefaultExperts()
@@ -1272,6 +1277,10 @@ ${initialPrompt.slice(0, 1000)}
 
   /** 更新全局设置 Patch */
   async updateSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
+    // 动态同步任务并发数至 Docker 沙箱信号量
+    if (typeof patch.maxConcurrentRuns === 'number' && patch.maxConcurrentRuns > 0) {
+      DockerSandboxBackend.configureMaxConcurrentTasks(patch.maxConcurrentRuns)
+    }
     return this.mutate(state => Object.assign(state.settings, patch))
   }
 

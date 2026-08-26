@@ -11,7 +11,7 @@ import { z } from 'zod';
 import type { AppService } from './app-service.js';
 import type { AgentExecutor, ExecuteAgentParams } from './agent-executor.js';
 import { OpenAIModelService } from './openai-model-service.js';
-import { DOCKER_SANDBOX_WORKDIR, isAllowedArtifactFile, DockerSandboxBackend } from './docker-sandbox-backend.js';
+import { DOCKER_SANDBOX_WORKDIR, isAllowedArtifactFile, DockerSandboxBackend, DEFAULT_MAX_CONCURRENT_AGENT_TASKS } from './docker-sandbox-backend.js';
 import type { ModelMessage, ResolvedModelConfig, ToolDefinition, ToolExecutionResult } from './agent-runtime-types.js';
 import { AgentApprovalPendingError, ModelApiModeMismatchError } from './agent-runtime-types.js';
 
@@ -2114,11 +2114,16 @@ export class DeepAgentExecutor implements AgentExecutor {
       };
     }
 
+    // 获取系统设置中的最大任务并发数（默认值为 2）
+    const settings = this.appService.getSettings();
+    const maxConcurrentTasks = settings?.maxConcurrentRuns || DEFAULT_MAX_CONCURRENT_AGENT_TASKS;
+
     const sandboxLease = await DockerSandboxBackend.createRunSandbox(
       context.task.id,
       workspaceName,
       workspaceId,
       signal,
+      maxConcurrentTasks,
     );
     const { backend } = sandboxLease;
     const initialFiles = await loadInitialWorkspaceFiles(rootDir);

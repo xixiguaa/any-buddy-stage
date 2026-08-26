@@ -401,6 +401,13 @@ export default function TaskComposer({
     onDraftChangeRef.current = onDraftChange
   }, [onDraftChange])
 
+  // 当外部传入的默认工作空间发生变化时，同步更新选中的工作空间
+  useEffect(() => {
+    if (defaultWorkspaceId !== undefined) {
+      setWorkspaceId(defaultWorkspaceId)
+    }
+  }, [defaultWorkspaceId])
+
   useEffect(() => {
     setPermissionMode(normalizePermissionMode(defaultPermissionMode))
   }, [defaultPermissionMode])

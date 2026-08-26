@@ -76,7 +76,8 @@ const DEFAULT_TIMEOUT_MS = 5 * 60 * 1000;
 const DEFAULT_MAX_OUTPUT_BYTES = 256 * 1024;
 const DEFAULT_MAX_TRANSFER_BYTES = 64 * 1024 * 1024;
 const DEFAULT_MAX_CONCURRENT_DOCKER_COMMANDS = 3;
-const DEFAULT_MAX_CONCURRENT_AGENT_TASKS = 3; //最多并发3个任务
+// 默认最大并发 Agent 任务数，由系统设置界面控制，默认值为 2
+export const DEFAULT_MAX_CONCURRENT_AGENT_TASKS = 2;
 const FILE_QUERY_TIMEOUT_SECONDS = 10;
 const MAX_LISTED_FILES = 200;
 const DEFAULT_DOCKER_IMAGE = 'nikolaik/python-nodejs:python3.12-nodejs22-slim';
@@ -419,12 +420,19 @@ export class DockerSandboxBackend extends BaseSandbox {
 
   /**
    * 为 task 获取独立的目录租约。所有 task 复用同一持久容器，但同一 task 同一时刻只允许一个运行。
+   * 
+   * @param taskId 任务 ID
+   * @param workspaceName 工作区名称
+   * @param workspaceId 工作区 ID（可选）
+   * @param signal 取消信号
+   * @param maxConcurrentTasks 最大任务并发数（优先取自系统设置界面）
    */
   static async createRunSandbox(
     taskId: string,
     workspaceName: string,
     workspaceId?: string,
     signal?: AbortSignal,
+    maxConcurrentTasks?: number,
   ) {
     const taskKey = resolveContainerWorkspacePath(workspaceName, workspaceId, taskId);
     const existingEntry = DockerSandboxBackend.taskExecutionEntries.get(taskKey);
@@ -440,15 +448,15 @@ export class DockerSandboxBackend extends BaseSandbox {
     let backend: DockerSandboxBackend | undefined;
     let releaseTaskSlot: (() => void) | undefined;
     try {
-      const maxConcurrentTasks = parseEnvironmentNumber(
-        process.env.SANDBOX_MAX_CONCURRENT_AGENT_TASKS,
-        DEFAULT_MAX_CONCURRENT_AGENT_TASKS,
-        'SANDBOX_MAX_CONCURRENT_AGENT_TASKS',
-      );
-      if (maxConcurrentTasks > 3) {
-        throw new Error('SANDBOX_MAX_CONCURRENT_AGENT_TASKS 最大只能为 3。');
-      }
-      DockerSandboxBackend.agentTaskSemaphore.configure(maxConcurrentTasks);
+      // 优先使用界面系统设置传入的并发数，其次检查环境变量，最后回退至默认值
+      const resolvedMaxConcurrent = typeof maxConcurrentTasks === 'number' && maxConcurrentTasks > 0
+        ? maxConcurrentTasks
+        : parseEnvironmentNumber(
+            process.env.SANDBOX_MAX_CONCURRENT_AGENT_TASKS,
+            DEFAULT_MAX_CONCURRENT_AGENT_TASKS,
+            'SANDBOX_MAX_CONCURRENT_AGENT_TASKS',
+          );
+      DockerSandboxBackend.agentTaskSemaphore.configure(resolvedMaxConcurrent);
       releaseTaskSlot = await DockerSandboxBackend.agentTaskSemaphore.acquire(signal);
       backend = await DockerSandboxBackend.fromEnvironment(undefined, process.env, {
         sandboxId: GLOBAL_SANDBOX_ID,
@@ -489,6 +497,17 @@ export class DockerSandboxBackend extends BaseSandbox {
         }
       }
       throw error;
+    }
+  }
+
+  /**
+   * 配置 Agent 任务并发信号量（可由系统设置变更时实时调用）
+   * 
+   * @param maxConcurrent 最大并发任务数
+   */
+  static configureMaxConcurrentTasks(maxConcurrent: number): void {
+    if (maxConcurrent > 0) {
+      DockerSandboxBackend.agentTaskSemaphore.configure(maxConcurrent);
     }
   }
 

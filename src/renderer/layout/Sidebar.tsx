@@ -16,10 +16,9 @@ import {
   MenuUnfoldOutlined,
   DatabaseOutlined,
   DeleteOutlined,
-  LoadingOutlined,
-  SlidersOutlined
+  LoadingOutlined
 } from '@ant-design/icons'
-import { Sparkles, ShieldAlert, Award, MoreHorizontal } from 'lucide-react'
+import { Sparkles, Award, MoreHorizontal, MessageCirclePlus } from 'lucide-react'
 import logoImg from '../assets/img/logo.png'
 import { useAppStore } from '../stores/app-store.js'
 import { createStclawClients } from '../api/clients.js'
@@ -113,20 +112,6 @@ export default function Sidebar() {
   const [newModelBase, setNewModelBase] = useState('')
   const [newModelApiMode, setNewModelApiMode] = useState<ModelApiMode>('auto')
 
-  // 全局助理设置表单状态
-  const [wechatWebhook, setWechatWebhook] = useState(settings?.wechatWebhook ?? '')
-  const [wechatSecret, setWechatSecret] = useState(settings?.wechatSecret ?? '')
-  const [dingtalkWebhook, setDingtalkWebhook] = useState(settings?.dingtalkWebhook ?? '')
-  const [dingtalkSecret, setDingtalkSecret] = useState(settings?.dingtalkSecret ?? '')
-
-  useMemo(() => {
-    if (settings) {
-      setWechatWebhook(settings.wechatWebhook ?? '')
-      setWechatSecret(settings.wechatSecret ?? '')
-      setDingtalkWebhook(settings.dingtalkWebhook ?? '')
-      setDingtalkSecret(settings.dingtalkSecret ?? '')
-    }
-  }, [settings])
 
   // 根据搜索词和筛选条件过滤任务
   const filteredTasks = useMemo(() => {
@@ -183,7 +168,7 @@ export default function Sidebar() {
   const userMenuItems = {
     items: [
       { key: 'settings', label: '系统设置', icon: <SettingOutlined /> },
-      { key: 'update', label: '检查更新', icon: <SyncOutlined /> },
+      // { key: 'update', label: '检查更新', icon: <SyncOutlined /> },
     ],
     onClick: handleUserMenuClick,
   }
@@ -284,21 +269,43 @@ export default function Sidebar() {
     )
   }
 
-  // 获取状态 Tag 标签（适配主题紫色透明底背景）
+  // 获取任务状态指示器（完成绿色圆点、失败红色圆点、运行中加载圈圈）
   const getStatusTag = (status: string) => {
-    const tagStyle = { margin: 0, fontSize: '10px', height: '20px', lineHeight: '18px', padding: '0 6px', display: 'inline-flex', alignItems: 'center', borderRadius: '4px', fontWeight: 500 }
     switch (status) {
       case 'running':
-        return <LoadingOutlined title="运行中" aria-label="运行中" spin style={{ color: '#6F2BDC', fontSize: '15px' }} />
-      case 'waiting_approval':
-      case 'paused':
-        return <Tag style={{ ...tagStyle, background: 'rgba(111, 43, 220, 0.08)', color: '#6F2BDC', border: '1px solid rgba(111, 43, 220, 0.15)' }}>Paused</Tag>
-      case 'failed':
-        return <Tag style={{ ...tagStyle, background: 'rgba(239, 68, 68, 0.1)', color: '#ef4444', border: '1px solid rgba(239, 68, 68, 0.2)' }}>Failed</Tag>
+        return <LoadingOutlined title="运行中" aria-label="运行中" spin style={{ color: '#6F2BDC', fontSize: '13px' }} />
       case 'completed':
-        return <Tag style={{ ...tagStyle, background: 'rgba(16, 185, 129, 0.1)', color: '#10b981', border: '1px solid rgba(16, 185, 129, 0.2)' }}>Done</Tag>
+        return (
+          <span
+            title="已完成"
+            aria-label="已完成"
+            style={{
+              width: '6px',
+              height: '6px',
+              borderRadius: '50%',
+              backgroundColor: '#10b981',
+              display: 'inline-block',
+              flexShrink: 0,
+            }}
+          />
+        )
+      case 'failed':
+        return (
+          <span
+            title="执行失败"
+            aria-label="执行失败"
+            style={{
+              width: '6px',
+              height: '6px',
+              borderRadius: '50%',
+              backgroundColor: '#ef4444',
+              display: 'inline-block',
+              flexShrink: 0,
+            }}
+          />
+        )
       default:
-        return <Tag style={{ ...tagStyle, background: 'rgba(111, 43, 220, 0.08)', color: '#6F2BDC', border: '1px solid rgba(111, 43, 220, 0.15)' }}>{status}</Tag>
+        return null
     }
   }
 
@@ -343,16 +350,6 @@ export default function Sidebar() {
     await saveCustomModels(updated)
   }
 
-  // 保存全局助理配置
-  const handleSaveAssistantConfig = async () => {
-    await updateSettings({
-      wechatWebhook,
-      wechatSecret,
-      dingtalkWebhook,
-      dingtalkSecret
-    })
-    Modal.success({ title: '保存成功', content: '全局助理集成配置已更新' })
-  }
 
   // 时间筛选 Popover 内容（主色调调优为紫色）
   const filterContent = (
@@ -690,92 +687,107 @@ export default function Sidebar() {
                               transition: 'all 0.2s ease',
                             }}
                           >
-                            <Space size={8} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
-                              <FolderOutlined style={{ color: isWorkspaceHovered ? '#6F2BDC' : '#64748b' }} />
-                              <span style={{ fontSize: '13px', fontWeight: 500, color: isWorkspaceHovered ? '#6F2BDC' : '#334155' }}>{workspace.name}</span>
+                            <Space size={6} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, minWidth: 0, marginRight: '4px' }}>
+                              <FolderOutlined style={{ color: isWorkspaceHovered ? '#6F2BDC' : '#64748b', flexShrink: 0 }} />
+                              <span style={{ fontSize: '13px', fontWeight: 500, color: isWorkspaceHovered ? '#6F2BDC' : '#334155', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {workspace.name}
+                              </span>
+                              {/* 展开/收起箭头指示图标 */}
+                              <span style={{ fontSize: '9px', color: isWorkspaceHovered ? '#6F2BDC' : '#94a3b8', display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
+                                {expanded ? <DownOutlined /> : <RightOutlined />}
+                              </span>
                             </Space>
 
                             <Space size={2} onClick={e => e.stopPropagation()}>
                               {(isWorkspaceHovered || activeWorkspacePopoverId === workspace.id) && (
-                                <CustomPopover
-                                  content={
-                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', minWidth: '120px' }}>
-                                      <Button
-                                        type="text"
-                                        size="small"
-                                        icon={<FolderOpenOutlined />}
-                                        style={{ textAlign: 'left', fontSize: '12px', justifyContent: 'flex-start' }}
-                                        onClick={async (e) => {
-                                          e.stopPropagation()
-                                          setActiveWorkspacePopoverId(null)
-                                          // 打开本地文件夹
-                                          const clients = createStclawClients(rendererApi)
-                                          const res = await clients.workspace.openFolder(workspace.id)
-                                          if (!res.ok) {
-                                            Modal.error({
-                                              centered: true,
-                                              title: '无法打开文件夹',
-                                              content: res.error.message || '文件夹可能已被删除或移动。',
-                                              okText: '好的'
-                                            })
-                                          }
-                                        }}
-                                      >
-                                        打开文件夹
-                                      </Button>
-                                      <Button
-                                        type="text"
-                                        size="small"
-                                        danger
-                                        icon={<DeleteOutlined />}
-                                        style={{ textAlign: 'left', fontSize: '12px', justifyContent: 'flex-start' }}
-                                        onClick={async (e) => {
-                                          e.stopPropagation()
-                                          setActiveWorkspacePopoverId(null)
-                                          Modal.confirm({
-                                            centered: true,
-                                            title: '移除工作空间',
-                                            content: `确定要从列表中移除空间 "${workspace.name}" 吗？`,
-                                            okText: '确认',
-                                            cancelText: '取消',
-                                            onOk: async () => {
-                                              const clients = createStclawClients(rendererApi)
-                                              await clients.workspace.remove(workspace.id)
-                                              const refreshed = await clients.workspace.list()
-                                              if (refreshed.ok) {
-                                                useAppStore.setState({ workspaces: refreshed.data })
-                                              }
+                                <>
+                                  <CustomPopover
+                                    content={
+                                      <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', minWidth: '120px' }}>
+                                        <Button
+                                          type="text"
+                                          size="small"
+                                          icon={<FolderOpenOutlined />}
+                                          style={{ textAlign: 'left', fontSize: '12px', justifyContent: 'flex-start' }}
+                                          onClick={async (e) => {
+                                            e.stopPropagation()
+                                            setActiveWorkspacePopoverId(null)
+                                            // 打开本地文件夹
+                                            const clients = createStclawClients(rendererApi)
+                                            const res = await clients.workspace.openFolder(workspace.id)
+                                            if (!res.ok) {
+                                              Modal.error({
+                                                centered: true,
+                                                title: '无法打开文件夹',
+                                                content: res.error.message || '文件夹可能已被删除或移动。',
+                                                okText: '好的'
+                                              })
                                             }
-                                          })
-                                        }}
-                                      >
-                                        从列表中移除
-                                      </Button>
-                                    </div>
-                                  }
-                                  trigger="click"
-                                  placement="bottomRight"
-                                  open={activeWorkspacePopoverId === workspace.id}
-                                  onOpenChange={(open: boolean) => setActiveWorkspacePopoverId(open ? workspace.id : null)}
-                                >
-                                  <Button
-                                    type="text"
-                                    size="small"
-                                    icon={<MoreHorizontal size={14} />}
-                                    style={{ width: '20px', height: '20px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-                                  />
-                                </CustomPopover>
+                                          }}
+                                        >
+                                          打开文件夹
+                                        </Button>
+                                        <Button
+                                          type="text"
+                                          size="small"
+                                          danger
+                                          icon={<DeleteOutlined />}
+                                          style={{ textAlign: 'left', fontSize: '12px', justifyContent: 'flex-start' }}
+                                          onClick={async (e) => {
+                                            e.stopPropagation()
+                                            setActiveWorkspacePopoverId(null)
+                                            Modal.confirm({
+                                              centered: true,
+                                              title: '移除工作空间',
+                                              content: `确定要从列表中移除空间 "${workspace.name}" 吗？`,
+                                              okText: '确认',
+                                              cancelText: '取消',
+                                              onOk: async () => {
+                                                const clients = createStclawClients(rendererApi)
+                                                await clients.workspace.remove(workspace.id)
+                                                const refreshed = await clients.workspace.list()
+                                                if (refreshed.ok) {
+                                                  useAppStore.setState({ workspaces: refreshed.data })
+                                                }
+                                              }
+                                            })
+                                          }}
+                                        >
+                                          从列表中移除
+                                        </Button>
+                                      </div>
+                                    }
+                                    trigger="click"
+                                    placement="bottomRight"
+                                    open={activeWorkspacePopoverId === workspace.id}
+                                    onOpenChange={(open: boolean) => setActiveWorkspacePopoverId(open ? workspace.id : null)}
+                                  >
+                                    <Button
+                                      type="text"
+                                      size="small"
+                                      aria-label={`打开空间“${workspace.name}”的操作菜单`}
+                                      icon={<MoreHorizontal size={14} />}
+                                      style={{ width: '20px', height: '20px', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#64748b' }}
+                                    />
+                                  </CustomPopover>
+
+                                  {/* 工作区 Hover 时显示新建任务按钮，点击跳转至新建任务页面并绑定当前工作区 */}
+                                  <Tooltip title="在该工作区新建任务">
+                                    <Button
+                                      type="text"
+                                      size="small"
+                                      aria-label={`在该空间“${workspace.name}”新建任务`}
+                                      icon={<MessageCirclePlus size={14} />}
+                                      onClick={(e) => {
+                                        e.stopPropagation()
+                                        handleNavClick()
+                                        navigate(`/tasks/new?workspace=${encodeURIComponent(workspace.id)}`)
+                                      }}
+                                      style={{ width: '20px', height: '20px', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#64748b' }}
+                                    />
+                                  </Tooltip>
+                                </>
                               )}
-                              <Button
-                                type="text"
-                                size="small"
-                                icon={expanded ? <DownOutlined style={{ fontSize: '10px' }} /> : <RightOutlined style={{ fontSize: '10px' }} />}
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  toggleWorkspace(workspace.id)
-                                }}
-                                style={{ width: '20px', height: '20px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-                              />
                             </Space>
                           </div>
 
@@ -819,8 +831,8 @@ export default function Sidebar() {
                                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, marginRight: '8px' }}>
                                       {task.title}
                                     </span>
-                                    {/* 采用固定宽高的右侧容器包裹，放置 Tag 与删除图标，防止 hover 时组件宽度变化引起二次 trigger 抖动 */}
-                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', flexShrink: 0, minWidth: '48px', height: '20px' }}>
+                                    {/* 采用固定宽高的右侧容器包裹，放置状态指示器与删除图标，防止 hover 时组件宽度变化引起二次 trigger 抖动 */}
+                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', flexShrink: 0, minWidth: '24px', height: '20px' }}>
                                       {isTaskHovered ? (
                                         <DeleteOutlined
                                           style={{
@@ -989,11 +1001,10 @@ export default function Sidebar() {
             gap: '6px'
           }}>
             <div style={{ fontSize: '12px', fontWeight: 600, color: '#94a3b8', padding: '0 12px 12px 12px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>设置选项</div>
+            {/* 设置选项列表（隐藏助理设置和安全中心） */}
             {[
               { key: 'system', label: '系统设置', icon: <SettingOutlined /> },
               { key: 'models', label: '模型', icon: <DatabaseOutlined /> },
-              { key: 'assistant', label: '助理设置', icon: <SlidersOutlined /> },
-              { key: 'security', label: '安全中心', icon: <ShieldAlert size={15} /> },
             ].map(item => {
               const active = activeSettingsTab === item.key
               return (
@@ -1197,78 +1208,6 @@ export default function Sidebar() {
               </div>
             )}
 
-            {activeSettingsTab === 'assistant' && (
-              <div>
-                <h2 style={{ fontSize: '18px', fontWeight: 700, color: '#0f172a', marginBottom: '24px' }}>助理集成设置 (全局)</h2>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                  <Card title="微信助理全局默认配置" style={{ borderRadius: '10px', border: '1px solid #f1f5f9' }} styles={{ body: { padding: '16px' } }}>
-                    <Space direction="vertical" size={12} style={{ width: '100%' }}>
-                      <div>
-                        <span style={{ fontSize: '12px', color: '#64748b', display: 'block', marginBottom: '4px' }}>Webhook 地址：</span>
-                        <Input
-                          placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxx"
-                          value={wechatWebhook}
-                          onChange={e => setWechatWebhook(e.target.value)}
-                        />
-                      </div>
-                      <div>
-                        <span style={{ fontSize: '12px', color: '#64748b', display: 'block', marginBottom: '4px' }}>签名密钥 (Secret)：</span>
-                        <Input.Password
-                          placeholder="请输入微信签名密钥"
-                          value={wechatSecret}
-                          onChange={e => setWechatSecret(e.target.value)}
-                        />
-                      </div>
-                    </Space>
-                  </Card>
-
-                  <Card title="钉钉助理全局默认配置" style={{ borderRadius: '10px', border: '1px solid #f1f5f9' }} styles={{ body: { padding: '16px' } }}>
-                    <Space direction="vertical" size={12} style={{ width: '100%' }}>
-                      <div>
-                        <span style={{ fontSize: '12px', color: '#64748b', display: 'block', marginBottom: '4px' }}>Webhook 地址：</span>
-                        <Input
-                          placeholder="https://oapi.dingtalk.com/robot/send?access_token=xxx"
-                          value={dingtalkWebhook}
-                          onChange={e => setDingtalkWebhook(e.target.value)}
-                        />
-                      </div>
-                      <div>
-                        <span style={{ fontSize: '12px', color: '#64748b', display: 'block', marginBottom: '4px' }}>安全设置密钥：</span>
-                        <Input.Password
-                          placeholder="请输入钉钉签名密钥"
-                          value={dingtalkSecret}
-                          onChange={e => setDingtalkSecret(e.target.value)}
-                        />
-                      </div>
-                    </Space>
-                  </Card>
-
-                  <Button type="primary" onClick={handleSaveAssistantConfig} style={{ background: '#6F2BDC', fontWeight: 600, width: 'fit-content' }}>
-                    保存全局参数
-                  </Button>
-                </div>
-              </div>
-            )}
-
-            {activeSettingsTab === 'security' && settings && (
-              <div>
-                <h2 style={{ fontSize: '18px', fontWeight: 700, color: '#0f172a', marginBottom: '24px' }}>安全中心</h2>
-                <Card style={{ borderRadius: '12px', border: '1px solid #f1f5f9' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <div>
-                      <strong style={{ fontSize: '14px', color: '#0f172a', display: 'block' }}>开启沙箱安全机制</strong>
-                      <span style={{ fontSize: '12px', color: '#64748b', marginTop: '2px', display: 'block' }}>
-                        启用时将隔离运行不安全的脚本和命令，需要人工审查和二次确认。
-                      </span>
-                    </div>
-                    <Switch
-                      checked={settings.sandboxEnabled ?? true}
-                      onChange={checked => updateSettings({ sandboxEnabled: checked })}
-                    />
-                  </div>
-                </Card>
-              </div>
-            )}
           </div>
         </div>
       </Modal>
