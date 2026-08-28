@@ -134,15 +134,15 @@ export default function VideoPreviewModal({ card, onClose, onOpenDetail, onCreat
                   padding: '8px 20px',
                   borderRadius: '9999px',
                   border: 'none',
-                  background: 'linear-gradient(135deg, #7C3AED 0%, #6F2BDC 100%)',
+                  background: 'linear-gradient(135deg, #7B7EFE 0%, #565AFD 100%)',
                   color: '#ffffff',
                   fontSize: '13px',
                   fontWeight: 600,
                   cursor: 'pointer',
                   transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)',
                   boxShadow: btnHovered
-                    ? '0 8px 20px rgba(111, 43, 220, 0.5)'
-                    : '0 4px 12px rgba(111, 43, 220, 0.3)',
+                    ? '0 8px 20px rgba(86, 90, 253, 0.5)'
+                    : '0 4px 12px rgba(86, 90, 253, 0.3)',
                   transform: btnHovered ? 'translateY(-1.5px)' : 'translateY(0)',
                   outline: 'none',
                 }}
@@ -165,7 +165,7 @@ export default function VideoPreviewModal({ card, onClose, onOpenDetail, onCreat
               lineHeight: 1.6,
             }}
           >
-            <span style={{ color: '#6F2BDC', fontWeight: 600, marginRight: '8px' }}>Prompt:</span>
+            <span style={{ color: '#565AFD', fontWeight: 600, marginRight: '8px' }}>Prompt:</span>
             {card.prompt}
           </div>
         </div>

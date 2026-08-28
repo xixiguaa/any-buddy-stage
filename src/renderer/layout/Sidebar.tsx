@@ -273,7 +273,7 @@ export default function Sidebar() {
   const getStatusTag = (status: string) => {
     switch (status) {
       case 'running':
-        return <LoadingOutlined title="运行中" aria-label="运行中" spin style={{ color: '#6F2BDC', fontSize: '13px' }} />
+        return <LoadingOutlined title="运行中" aria-label="运行中" spin style={{ color: '#565AFD', fontSize: '13px' }} />
       case 'completed':
         return (
           <span
@@ -351,7 +351,7 @@ export default function Sidebar() {
   }
 
 
-  // 时间筛选 Popover 内容（主色调调优为紫色）
+  // 时间筛选 Popover 内容（主色调调优为 #565AFD）
   const filterContent = (
     <div style={{ padding: '8px 4px', width: '220px', background: '#ffffff' }}>
       <div style={{ marginBottom: '12px' }}>
@@ -369,9 +369,9 @@ export default function Sidebar() {
                 style={{
                   textAlign: 'left',
                   borderRadius: '6px',
-                  background: active ? '#6F2BDC' : 'transparent',
+                  background: active ? '#565AFD' : 'transparent',
                   color: active ? '#ffffff' : '#475569',
-                  border: active ? '1px solid #6F2BDC' : '1px solid #e2e8f0',
+                  border: active ? '1px solid #565AFD' : '1px solid #e2e8f0',
                   boxShadow: 'none',
                 }}
               >
@@ -426,14 +426,16 @@ export default function Sidebar() {
           {!collapsed ? (
             <>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                {/* 使用项目 logo 图片 */}
+                {/* 使用项目 logo 图片：长宽按原始比例 100% 自适应展示，避免拉伸变形 */}
                 <img
                   src={logoImg}
                   alt="logo"
                   style={{
-                    width: '130px',
-                    height: '36px',
-                    objectFit: "fill"
+                    height: '50px',
+                    width: 'auto',
+                    maxWidth: '100%',
+                    objectFit: 'contain',
+                    display: 'block',
                   }}
                 />
               </div>
@@ -501,8 +503,8 @@ export default function Sidebar() {
                 borderRadius: '8px',
                 fontSize: '13px',
                 fontWeight: 500,
-                color: isActive && location.pathname === '/tasks/new' ? '#6F2BDC' : '#475569',
-                background: isActive && location.pathname === '/tasks/new' ? '#F5EEFF' : 'transparent',
+                color: isActive && location.pathname === '/tasks/new' ? '#565AFD' : '#475569',
+                background: isActive && location.pathname === '/tasks/new' ? '#EEF0FF' : 'transparent',
               })}
             >
               <PlusOutlined style={{ fontSize: '14px' }} />
@@ -522,8 +524,8 @@ export default function Sidebar() {
                 borderRadius: '8px',
                 fontSize: '13px',
                 fontWeight: 500,
-                color: isActive ? '#6F2BDC' : '#475569',
-                background: isActive ? '#F5EEFF' : 'transparent',
+                color: isActive ? '#565AFD' : '#475569',
+                background: isActive ? '#EEF0FF' : 'transparent',
               })}
             >
               <Sparkles size={16} />
@@ -543,8 +545,8 @@ export default function Sidebar() {
                 borderRadius: '8px',
                 fontSize: '13px',
                 fontWeight: 500,
-                color: isActive ? '#6F2BDC' : '#475569',
-                background: isActive ? '#F5EEFF' : 'transparent',
+                color: isActive ? '#565AFD' : '#475569',
+                background: isActive ? '#EEF0FF' : 'transparent',
               })}
             >
               <Award size={16} />
@@ -574,7 +576,7 @@ export default function Sidebar() {
                 >
                   <Space size={4}>
                     <span>任务</span>
-                    <Badge count={filteredTasks.length} size="small" style={{ backgroundColor: '#F5EEFF', color: '#6F2BDC', boxShadow: 'none' }} />
+                    <Badge count={filteredTasks.length} size="small" style={{ backgroundColor: '#EEF0FF', color: '#565AFD', boxShadow: 'none' }} />
                   </Space>
                   {tasksCollapsed ? <RightOutlined style={{ fontSize: '9px' }} /> : <DownOutlined style={{ fontSize: '9px' }} />}
                 </div>
@@ -602,15 +604,15 @@ export default function Sidebar() {
                             justifyContent: 'space-between',
                             padding: '8px 10px',
                             borderRadius: '8px',
-                            // 需求：上面任务列表只显示名字，选中与 Hover 维持紫色主题
-                            background: isTopTaskActive ? '#F5EEFF' : isHovered ? 'rgba(111, 43, 220, 0.04)' : 'transparent',
-                            border: isTopTaskActive ? '1px solid #E9D5FF' : '1px solid transparent',
-                            boxShadow: isTopTaskActive ? '0 2px 8px rgba(111, 43, 220, 0.08)' : 'none',
+                            // 需求：上面任务列表只显示名字，选中与 Hover 维持主题色
+                            background: isTopTaskActive ? '#EEF0FF' : isHovered ? 'rgba(86, 90, 253, 0.04)' : 'transparent',
+                            border: isTopTaskActive ? '1px solid #D8DAFE' : '1px solid transparent',
+                            boxShadow: isTopTaskActive ? '0 2px 8px rgba(86, 90, 253, 0.08)' : 'none',
                             transition: 'all 0.2s ease',
                           }}
                         >
                           {/* 仅显示任务名字 */}
-                          <span style={{ fontSize: '13px', fontWeight: isTopTaskActive ? 600 : 500, color: isTopTaskActive ? '#6F2BDC' : '#1e293b', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, marginRight: '8px' }}>
+                          <span style={{ fontSize: '13px', fontWeight: isTopTaskActive ? 600 : 500, color: isTopTaskActive ? '#565AFD' : '#1e293b', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, marginRight: '8px' }}>
                             {task.title}
                           </span>
                           {/* 预留右侧操作区域，避免 hover 挂载菜单时任务标题重新排版。 */}
@@ -651,7 +653,7 @@ export default function Sidebar() {
                 >
                   <Space size={4}>
                     <span>空间</span>
-                    <Badge count={workspaces.length} size="small" style={{ backgroundColor: '#F5EEFF', color: '#6F2BDC', boxShadow: 'none' }} />
+                    <Badge count={workspaces.length} size="small" style={{ backgroundColor: '#EEF0FF', color: '#565AFD', boxShadow: 'none' }} />
                   </Space>
                   {workspacesCollapsed ? <RightOutlined style={{ fontSize: '9px' }} /> : <DownOutlined style={{ fontSize: '9px' }} />}
                 </div>
@@ -682,18 +684,18 @@ export default function Sidebar() {
                               padding: '6px 8px',
                               borderRadius: '6px',
                               cursor: 'pointer',
-                              // 需求3：使用淡紫色 Hover 效果
-                              background: isWorkspaceHovered ? 'rgba(111, 43, 220, 0.06)' : 'transparent',
+                              // 需求3：使用淡色 Hover 效果
+                              background: isWorkspaceHovered ? 'rgba(86, 90, 253, 0.06)' : 'transparent',
                               transition: 'all 0.2s ease',
                             }}
                           >
                             <Space size={6} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, minWidth: 0, marginRight: '4px' }}>
-                              <FolderOutlined style={{ color: isWorkspaceHovered ? '#6F2BDC' : '#64748b', flexShrink: 0 }} />
-                              <span style={{ fontSize: '13px', fontWeight: 500, color: isWorkspaceHovered ? '#6F2BDC' : '#334155', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              <FolderOutlined style={{ color: isWorkspaceHovered ? '#565AFD' : '#64748b', flexShrink: 0 }} />
+                              <span style={{ fontSize: '13px', fontWeight: 500, color: isWorkspaceHovered ? '#565AFD' : '#334155', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                                 {workspace.name}
                               </span>
                               {/* 展开/收起箭头指示图标 */}
-                              <span style={{ fontSize: '9px', color: isWorkspaceHovered ? '#6F2BDC' : '#94a3b8', display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
+                              <span style={{ fontSize: '9px', color: isWorkspaceHovered ? '#565AFD' : '#94a3b8', display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
                                 {expanded ? <DownOutlined /> : <RightOutlined />}
                               </span>
                             </Space>
@@ -821,9 +823,9 @@ export default function Sidebar() {
                                       padding: '4px 8px',
                                       borderRadius: '4px',
                                       fontSize: '12px',
-                                      // 需求3：选中态使用主题紫色 `#6F2BDC` 和浅紫色背景 `#F5EEFF`
-                                      color: isSpaceTaskActive ? '#6F2BDC' : isTaskHovered ? '#6F2BDC' : '#64748b',
-                                      background: isSpaceTaskActive ? '#F5EEFF' : isTaskHovered ? 'rgba(111, 43, 220, 0.06)' : 'transparent',
+                                      // 需求3：选中态使用主题色 `#565AFD` 和浅色背景 `#EEF0FF`
+                                      color: isSpaceTaskActive ? '#565AFD' : isTaskHovered ? '#565AFD' : '#64748b',
+                                      background: isSpaceTaskActive ? '#EEF0FF' : isTaskHovered ? 'rgba(86, 90, 253, 0.06)' : 'transparent',
                                       fontWeight: isSpaceTaskActive ? 600 : 500,
                                       transition: 'all 0.2s ease',
                                     }}
@@ -892,13 +894,13 @@ export default function Sidebar() {
                   transition: 'background 0.2s',
                 }}
               >
-                {/* 底部设置 Avatar 使用主题紫色，配置 flexShrink: 0 防止侧边栏收起时被弹性压缩变形 */}
+                {/* 底部设置 Avatar 使用辅助色 #1A1A1A，配置 flexShrink: 0 防止侧边栏收起时被弹性压缩变形 */}
                 <Avatar
                   size={32}
                   icon={<SettingOutlined />}
                   style={{
                     flexShrink: 0,
-                    backgroundColor: '#6F2BDC',
+                    backgroundColor: '#1A1A1A',
                     color: '#ffffff',
                   }}
                 />
@@ -1019,8 +1021,8 @@ export default function Sidebar() {
                     borderRadius: '8px',
                     fontSize: '13px',
                     fontWeight: active ? 600 : 500,
-                    color: active ? '#6F2BDC' : '#64748b',
-                    background: active ? '#F5EEFF' : 'transparent',
+                    color: active ? '#565AFD' : '#64748b',
+                    background: active ? '#EEF0FF' : 'transparent',
                     cursor: 'pointer',
                     transition: 'all 0.2s',
                   }}
@@ -1200,7 +1202,7 @@ export default function Sidebar() {
                         onChange={e => setNewModelKey(e.target.value)}
                       />
                     </div>
-                    <Button type="primary" onClick={handleAddCustomModel} style={{ background: '#6F2BDC', fontWeight: 600, marginTop: '8px' }}>
+                    <Button type="primary" onClick={handleAddCustomModel} style={{ background: '#565AFD', fontWeight: 600, marginTop: '8px' }}>
                       保存自定义模型
                     </Button>
                   </Space>

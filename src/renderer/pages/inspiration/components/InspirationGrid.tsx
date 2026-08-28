@@ -27,7 +27,7 @@ export default function InspirationGrid({
           description={<span style={{ color: '#64748b' }}>未找到符合条件的文化灵感</span>}
         >
           {onResetFilter && (
-            <Button type="primary" onClick={onResetFilter} style={{ borderRadius: '8px', background: '#6F2BDC' }}>
+            <Button type="primary" onClick={onResetFilter} style={{ borderRadius: '8px', background: '#565AFD' }}>
               清空搜索与筛选条件
             </Button>
           )}

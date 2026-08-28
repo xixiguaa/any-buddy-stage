@@ -240,7 +240,7 @@ export default function ExpertsPage() {
               <div style={{ fontSize: '15px', fontWeight: 700, color: '#334155' }}>专家库列表</div>
               <div style={{ fontSize: '12px', color: '#94a3b8', marginTop: 2 }}>专家是带有特定模式、技能和模型预设的 Agent 会话模板。</div>
             </div>
-            <Button type="primary" icon={<PlusOutlined />} onClick={openCreateExpertModal} style={{ background: '#6F2BDC', border: 'none' }}>
+            <Button type="primary" icon={<PlusOutlined />} onClick={openCreateExpertModal} style={{ background: '#565AFD', border: 'none' }}>
               添加自定义专家
             </Button>
           </div>
@@ -281,8 +281,13 @@ export default function ExpertsPage() {
                       ) : (
                         <Tooltip title="点击查看详情">
                           <Tag
-                            color="purple"
-                            style={{ cursor: 'pointer' }}
+                            style={{
+                              cursor: 'pointer',
+                              background: '#EEF0FF',
+                              color: '#565AFD',
+                              border: '1px solid #D8DAFE',
+                              borderRadius: '4px',
+                            }}
                             onClick={(e) => {
                               e.stopPropagation()
                               setViewingExpert(expert)
@@ -312,11 +317,12 @@ export default function ExpertsPage() {
                       >
                         查看详情
                       </Button>
+                      {/* 基于专家发起任务按钮背景使用辅助色 #1A1A1A */}
                       <Button
                         type="primary"
                         icon={<ThunderboltOutlined />}
                         onClick={() => handleStartTask(expert)}
-                        style={{ flex: 1, borderRadius: 6, fontWeight: 500, background: '#6F2BDC', border: 'none' }}
+                        style={{ flex: 1, borderRadius: 6, fontWeight: 500, background: '#1A1A1A', border: 'none' }}
                       >
                         基于专家发起任务
                       </Button>
@@ -357,7 +363,7 @@ export default function ExpertsPage() {
                   <div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
                       <strong style={{ fontSize: '16px', color: '#0f172a' }}>{team.name}</strong>
-                      <Tag color="purple">内置团队</Tag>
+                      <Tag style={{ background: '#EEF0FF', color: '#565AFD', border: '1px solid #D8DAFE', borderRadius: '4px' }}>内置团队</Tag>
                     </div>
                     <p style={{ fontSize: '13px', color: '#475569', lineHeight: '1.6', margin: '0 0 16px 0' }}>
                       {team.description}
@@ -373,11 +379,12 @@ export default function ExpertsPage() {
                     >
                       查看详情
                     </Button>
+                    {/* 基于专家团发起任务按钮背景使用辅助色 #1A1A1A */}
                     <Button
                       type="primary"
                       icon={<ThunderboltOutlined />}
                       onClick={() => handleStartTeamTask(team)}
-                      style={{ flex: 1, borderRadius: 6, fontWeight: 500, background: '#6F2BDC', border: 'none' }}
+                      style={{ flex: 1, borderRadius: 6, fontWeight: 500, background: '#1A1A1A', border: 'none' }}
                     >
                       基于专家团发起任务
                     </Button>
@@ -437,7 +444,7 @@ export default function ExpertsPage() {
                 type="primary"
                 icon={<UploadOutlined />}
                 onClick={() => setIsImportModalOpen(true)}
-                style={{ background: '#6F2BDC', border: 'none', borderRadius: '6px' }}
+                style={{ background: '#565AFD', border: 'none', borderRadius: '6px' }}
               >
                 导入技能
               </Button>
@@ -456,7 +463,7 @@ export default function ExpertsPage() {
                     <strong style={{ fontSize: '13px', color: '#0f172a', wordBreak: 'break-all' }}>
                       {name}
                     </strong>
-                    <Tag color="purple" style={{ margin: 0, fontSize: '11px' }}>
+                    <Tag style={{ margin: 0, fontSize: '11px', background: '#EEF0FF', color: '#565AFD', border: '1px solid #D8DAFE', borderRadius: '4px' }}>
                       Skill
                     </Tag>
                   </div>
@@ -497,11 +504,11 @@ export default function ExpertsPage() {
         title={editingExpertId ? '编辑自定义专家' : '添加自定义专家'}
         okText={editingExpertId ? '保存修改' : '前往对话创建'}
         cancelText="取消"
-        /* 使用紫色主题色确定按钮 */
+        /* 使用主题色确定按钮 */
         okButtonProps={{
           style: {
-            background: '#6F2BDC',
-            borderColor: '#6F2BDC',
+            background: '#565AFD',
+            borderColor: '#565AFD',
           },
         }}
       >
@@ -555,7 +562,7 @@ export default function ExpertsPage() {
             key="start"
             type="primary"
             icon={<ThunderboltOutlined />}
-            style={{ background: '#6F2BDC', border: 'none', borderRadius: 6 }}
+            style={{ background: '#1A1A1A', border: 'none', borderRadius: 6 }}
             onClick={() => {
               if (viewingTeam) {
                 const team = viewingTeam
@@ -569,9 +576,9 @@ export default function ExpertsPage() {
         ]}
         title={
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <TeamOutlined style={{ color: '#6F2BDC' }} />
+            <TeamOutlined style={{ color: '#565AFD' }} />
             <span>{viewingTeam?.name} 详情</span>
-            <Tag color="purple">内置团队 (不可编辑)</Tag>
+            <Tag style={{ background: '#EEF0FF', color: '#565AFD', border: '1px solid #D8DAFE', borderRadius: '4px' }}>内置团队 (不可编辑)</Tag>
           </div>
         }
         width={720}
@@ -603,7 +610,7 @@ export default function ExpertsPage() {
             {/* Agent 团队组成人员及分工 */}
             <div style={{ maxWidth: '100%', boxSizing: 'border-box' }}>
               <div style={{ fontSize: '13px', fontWeight: 600, color: '#475569', marginBottom: 12, display: 'flex', alignItems: 'center', gap: 6 }}>
-                <TeamOutlined style={{ color: '#6F2BDC' }} />
+                <TeamOutlined style={{ color: '#565AFD' }} />
                 <span>Agent 团队组成人员及分工 ({viewingTeam.members.length}人)</span>
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxWidth: '100%', boxSizing: 'border-box' }}>
@@ -620,38 +627,19 @@ export default function ExpertsPage() {
                     }}
                     styles={{ body: { padding: '14px 16px', maxWidth: '100%', boxSizing: 'border-box' } }}
                   >
-                    {/* 头部：姓名、角色、擅长 (使用原生 CSS 文本徽章，完全替代 Tag 标签) */}
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 8, maxWidth: '100%' }}>
+                    {/* 头部：姓名、角色 (使用原生 CSS 文本徽章，完全替代 Tag 标签) */}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: member.skills && member.skills.length > 0 ? 8 : 0, flexWrap: 'wrap', gap: 8, maxWidth: '100%' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', maxWidth: '100%' }}>
                         <span style={{ fontWeight: 700, fontSize: '15px', color: '#0f172a' }}>
                           {member.name}
                         </span>
-                        <span style={{ fontSize: '11px', color: '#6F2BDC', background: '#f8fafc', border: '1px solid #e2e8f0', padding: '2px 8px', borderRadius: '4px', fontWeight: 500 }}>
+                        <span style={{ fontSize: '11px', color: '#565AFD', background: '#f8fafc', border: '1px solid #e2e8f0', padding: '2px 8px', borderRadius: '4px', fontWeight: 500 }}>
                           {member.role}
                         </span>
                       </div>
-                      <span
-                        style={{
-                          fontSize: '11px',
-                          /* 紫色主题背景与文字 */
-                          color: '#6F2BDC',
-                          background: '#F5EEFF',
-                          border: '1px solid #E9D5FF',
-                          padding: '3px 8px',
-                          borderRadius: '4px',
-                          fontWeight: 500,
-                          wordBreak: 'break-all',
-                          overflowWrap: 'anywhere',
-                          maxWidth: '100%',
-                          boxSizing: 'border-box',
-                          display: 'inline-block',
-                        }}
-                      >
-                        {member.specialty}
-                      </span>
                     </div>
 
-                    {/* 按要求隐藏提示词摘要，不暴露内部提示词 */}
+                    {/* 按需求隐藏各专家的具体描述与提示词信息 */}
 
                     {/* 具备技能 (不用 Tag，改用原生轻量徽章) */}
                     {member.skills && member.skills.length > 0 && (
@@ -711,7 +699,7 @@ export default function ExpertsPage() {
             key="start"
             type="primary"
             icon={<ThunderboltOutlined />}
-            style={{ background: '#6F2BDC', border: 'none', borderRadius: 6 }}
+            style={{ background: '#1A1A1A', border: 'none', borderRadius: 6 }}
             onClick={() => {
               if (viewingExpert) {
                 const exp = viewingExpert
@@ -725,12 +713,12 @@ export default function ExpertsPage() {
         ]}
         title={
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <UserOutlined style={{ color: '#6F2BDC' }} />
+            <UserOutlined style={{ color: '#565AFD' }} />
             <span>{viewingExpert?.name} 详情</span>
             {viewingExpert?.isCustom ? (
               <Tag color="orange">自定义专家</Tag>
             ) : (
-              <Tag color="purple">内置专家 (不可编辑)</Tag>
+              <Tag style={{ background: '#EEF0FF', color: '#565AFD', border: '1px solid #D8DAFE', borderRadius: '4px' }}>内置专家 (不可编辑)</Tag>
             )}
           </div>
         }

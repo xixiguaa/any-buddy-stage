@@ -2,7 +2,7 @@ import type { CultureCategoryTab, InspirationCard, InspirationDetail, Inspiratio
 
 // 文化分类 Tabs 配置
 export const cultureCategoryTabs: CultureCategoryTab[] = [
-  { key: 'all', label: '全部分类', icon: '⚛️', color: '#6F2BDC' },
+  { key: 'all', label: '全部分类', icon: '⚛️', color: '#565AFD' },
   { key: 'ancient', label: '古蜀文化', icon: '🏛️', color: '#d97706' },
   { key: 'opera', label: '川剧艺术', icon: '🎭', color: '#dc2626' },
   { key: 'panda', label: '国宝大熊猫', icon: '🐼', color: '#059669' },

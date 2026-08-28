@@ -77,8 +77,8 @@ export default function TaskDetailRuntimeSidebar() {
                 width: '8px',
                 height: '8px',
                 borderRadius: '50%',
-                backgroundColor: '#6F2BDC',
-                boxShadow: '0 0 8px #6F2BDC',
+                backgroundColor: '#565AFD',
+                boxShadow: '0 0 8px #565AFD',
                 animation: 'pulseGlow 1.5s infinite alternate',
               }}
             />
@@ -86,7 +86,7 @@ export default function TaskDetailRuntimeSidebar() {
         </div>
         <div style={{ fontSize: '12px', color: '#64748b', display: 'flex', alignItems: 'center', gap: '4px' }}>
           当前节点:{' '}
-          <Tag color="purple" style={{ margin: 0, fontSize: '10px', lineHeight: '1.4' }}>
+          <Tag style={{ margin: 0, fontSize: '10px', lineHeight: '1.4', background: '#EEF0FF', color: '#565AFD', border: '1px solid #D8DAFE', borderRadius: '4px' }}>
             {currentRun?.currentNode ?? 'idle'}
           </Tag>
         </div>
@@ -107,7 +107,7 @@ export default function TaskDetailRuntimeSidebar() {
               style={{
                 height: '100%',
                 width: '40%',
-                background: 'linear-gradient(90deg, #7C3AED, #6F2BDC)',
+                background: 'linear-gradient(90deg, #7B7EFE, #565AFD)',
                 borderRadius: '1px',
                 animation: 'loadingBar 1.5s infinite ease-in-out',
               }}
@@ -175,7 +175,7 @@ export default function TaskDetailRuntimeSidebar() {
                     size="small"
                     type={isActive ? 'primary' : 'default'}
                     onClick={() => void handleSwitchExpert(expert)}
-                    style={isActive ? { background: '#6F2BDC', borderColor: '#6F2BDC' } : undefined}
+                    style={isActive ? { background: '#565AFD', borderColor: '#565AFD' } : undefined}
                   >
                     {expert.name}
                   </Button>
@@ -216,10 +216,10 @@ export default function TaskDetailRuntimeSidebar() {
         <div
           style={{
             background: '#ffffff',
-            border: '1px solid #d8b4fe',
+            border: '1px solid #D8DAFE',
             borderRadius: '16px',
             padding: '16px',
-            boxShadow: '0 6px 20px rgba(111, 43, 220, 0.08)',
+            boxShadow: '0 6px 20px rgba(86, 90, 253, 0.08)',
             display: 'flex',
             flexDirection: 'column',
             gap: '14px',
@@ -234,8 +234,8 @@ export default function TaskDetailRuntimeSidebar() {
                 width: '24px',
                 height: '24px',
                 borderRadius: '6px',
-                background: '#F5EEFF',
-                color: '#6F2BDC',
+                background: '#EEF0FF',
+                color: '#565AFD',
               }}
             >
               <AlertCircle size={14} />
@@ -256,8 +256,8 @@ export default function TaskDetailRuntimeSidebar() {
                     overflowY: 'auto',
                     padding: '12px',
                     borderRadius: '10px',
-                    border: '1px solid #F5EEFF',
-                    background: '#FAF5FF',
+                    border: '1px solid #EEF0FF',
+                    background: '#F8F9FE',
                     color: '#334155',
                     fontSize: '12px',
                     lineHeight: 1.6,
@@ -273,8 +273,8 @@ export default function TaskDetailRuntimeSidebar() {
                     onClick={() => void handleApprovePlanWithFeedback(approval.id)}
                     style={{
                       flex: 1,
-                      background: '#6F2BDC',
-                      borderColor: '#6F2BDC',
+                      background: '#565AFD',
+                      borderColor: '#565AFD',
                       borderRadius: '8px',
                       fontWeight: 600,
                       display: 'flex',
@@ -409,7 +409,7 @@ export default function TaskDetailRuntimeSidebar() {
                   size="small"
                   icon={<Play size={12} />}
                   onClick={() => void resumeInterruptedRun(interrupt.id, 'resume')}
-                  style={{ flex: 1, background: '#6F2BDC', borderColor: '#6F2BDC', borderRadius: '6px', fontWeight: 600, fontSize: '12px' }}
+                  style={{ flex: 1, background: '#565AFD', borderColor: '#565AFD', borderRadius: '6px', fontWeight: 600, fontSize: '12px' }}
                 >
                   继续运行
                 </Button>

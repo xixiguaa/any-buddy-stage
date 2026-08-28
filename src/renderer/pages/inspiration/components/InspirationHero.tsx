@@ -108,7 +108,7 @@ export default function InspirationHero({ query, onQueryChange }: InspirationHer
               placeholder="搜索古蜀文化、川剧绝技、熊猫、提示词关键词..."
               value={query}
               onChange={(e) => onQueryChange(e.target.value)}
-              prefix={<SearchOutlined style={{ color: '#6F2BDC', fontSize: '18px', marginRight: '4px' }} />}
+              prefix={<SearchOutlined style={{ color: '#565AFD', fontSize: '18px', marginRight: '4px' }} />}
               allowClear
               size="large"
               style={{
@@ -131,10 +131,10 @@ export default function InspirationHero({ query, onQueryChange }: InspirationHer
               borderRadius: '14px',
               padding: '0 24px',
               height: '46px',
-              background: 'linear-gradient(135deg, #7C3AED 0%, #6F2BDC 100%)',
+              background: 'linear-gradient(135deg, #7B7EFE 0%, #565AFD 100%)',
               border: 'none',
               fontWeight: 600,
-              boxShadow: '0 8px 20px rgba(111, 43, 220, 0.35)',
+              boxShadow: '0 8px 20px rgba(86, 90, 253, 0.35)',
               display: 'inline-flex',
               alignItems: 'center',
               justifyContent: 'center',

@@ -113,7 +113,7 @@ export default function InspirationCard({ card, onPreviewVideo, onOpenDetail, on
           style={{
             fontSize: '15px',
             fontWeight: 700,
-            color: hovered ? '#6F2BDC' : '#0f172a',
+            color: hovered ? '#565AFD' : '#0f172a',
             margin: 0,
             overflow: 'hidden',
             textOverflow: 'ellipsis',
@@ -183,15 +183,15 @@ export default function InspirationCard({ card, onPreviewVideo, onOpenDetail, on
                 padding: '6px 14px',
                 borderRadius: '9999px',
                 border: 'none',
-                background: 'linear-gradient(135deg, #7C3AED 0%, #6F2BDC 100%)',
+                background: 'linear-gradient(135deg, #7B7EFE 0%, #565AFD 100%)',
                 color: '#ffffff',
                 fontSize: '12px',
                 fontWeight: 600,
                 cursor: 'pointer',
                 transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)',
                 boxShadow: btnHovered
-                  ? '0 6px 16px rgba(111, 43, 220, 0.45)'
-                  : '0 2px 8px rgba(111, 43, 220, 0.25)',
+                  ? '0 6px 16px rgba(86, 90, 253, 0.45)'
+                  : '0 2px 8px rgba(86, 90, 253, 0.25)',
                 transform: btnHovered ? 'translateY(-1.5px)' : 'translateY(0)',
                 outline: 'none',
               }}

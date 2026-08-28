@@ -95,7 +95,7 @@ export default function TaskDetailApprovalBar() {
           centered
           title={
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#0f172a' }}>
-              <span style={{ color: '#6F2BDC', display: 'flex', alignItems: 'center' }}>
+              <span style={{ color: '#565AFD', display: 'flex', alignItems: 'center' }}>
                 <AlertCircle size={18} />
               </span>
               <span style={{ fontWeight: 700 }}>方案确认</span>
@@ -135,15 +135,15 @@ export default function TaskDetailApprovalBar() {
               >
                 取消
               </Button>
-              {/* 使用紫色主题色按钮 */}
+              {/* 使用主题色按钮 */}
               <Button
                 type="primary"
                 size="middle"
                 icon={<Play size={14} style={{ marginRight: '4px' }} />}
                 onClick={() => void handleApprovePlanWithFeedback(activePlanApproval.id)}
                 style={{
-                  background: '#6F2BDC',
-                  borderColor: '#6F2BDC',
+                  background: '#565AFD',
+                  borderColor: '#565AFD',
                   borderRadius: '8px',
                   fontWeight: 600,
                   display: 'flex',
@@ -166,7 +166,7 @@ export default function TaskDetailApprovalBar() {
         centered
         title={
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#0f172a' }}>
-            <span style={{ color: '#6F2BDC', display: 'flex', alignItems: 'center' }}>
+            <span style={{ color: '#565AFD', display: 'flex', alignItems: 'center' }}>
               <Edit2 size={16} />
             </span>
             <span style={{ fontWeight: 700 }}>编辑参数并恢复执行</span>
@@ -174,11 +174,11 @@ export default function TaskDetailApprovalBar() {
         }
         okText="按编辑参数恢复"
         cancelText="取消"
-        /* 使用紫色渐变主题色按钮 */
+        /* 使用渐变主题色按钮 */
         okButtonProps={{
           style: {
-            background: 'linear-gradient(135deg, #7C3AED 0%, #6F2BDC 100%)',
-            borderColor: '#6F2BDC',
+            background: 'linear-gradient(135deg, #7B7EFE 0%, #565AFD 100%)',
+            borderColor: '#565AFD',
             borderRadius: '6px',
             fontWeight: 600,
           },

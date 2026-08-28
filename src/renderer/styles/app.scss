@@ -18,11 +18,12 @@
   --ink: #111827;
   --muted: #6b7280;
 
-  /* 紫色主题主色及衍生色 */
-  --accent: #6F2BDC;
-  --accent-2: #5B21B6;
-  --accent-light: #F5EEFF;
-  --accent-border: #E9D5FF;
+  /* 主题主色 #565AFD、辅助色 #1A1A1A 及衍生色 */
+  --accent: #565AFD;
+  --accent-2: #4549E0;
+  --accent-light: #EEF0FF;
+  --accent-border: #D8DAFE;
+  --accent-secondary: #1A1A1A;
 
   --good: #10b981;
   --warn: #f59e0b;
@@ -231,24 +232,24 @@ textarea::-webkit-scrollbar-thumb {
 }
 
 /* ==========================================
-   全局 Ant Design Modal 及 Confirm 弹窗统一紫色主题按钮
+   全局 Ant Design Modal 及 Confirm 弹窗统一主题按钮
    ========================================== */
-/* 弹窗底部操作按钮与确认弹窗按钮统一紫色主题色 */
+/* 弹窗底部操作按钮与确认弹窗按钮统一主题色 */
 .ant-modal-footer,
 .ant-modal-confirm-btns {
   .ant-btn-primary {
-    background-color: #6F2BDC !important;
-    border-color: #6F2BDC !important;
+    background-color: #565AFD !important;
+    border-color: #565AFD !important;
 
     &:hover,
     &:focus {
-      background-color: #5B21B6 !important;
-      border-color: #5B21B6 !important;
+      background-color: #4549E0 !important;
+      border-color: #4549E0 !important;
     }
 
     &:active {
-      background-color: #4C1D95 !important;
-      border-color: #4C1D95 !important;
+      background-color: #3E42D6 !important;
+      border-color: #3E42D6 !important;
     }
   }
 }

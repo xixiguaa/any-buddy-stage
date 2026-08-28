@@ -16,20 +16,20 @@ export default function App() {
       }}
       theme={{
         token: {
-          /* 全局主色：紫色 #6F2BDC */
-          colorPrimary: '#6F2BDC',
+          /* 全局主色：#565AFD */
+          colorPrimary: '#565AFD',
           borderRadius: 10,
           fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans SC", sans-serif',
-          colorLink: '#6F2BDC',
-          colorLinkHover: '#5B21B6',
+          colorLink: '#565AFD',
+          colorLinkHover: '#4549E0',
           colorBgLayout: '#f8fafc',
         },
         components: {
           Button: {
             borderRadius: 8,
-            colorPrimary: '#6F2BDC',
-            colorPrimaryHover: '#5B21B6',
-            colorPrimaryActive: '#4C1D95',
+            colorPrimary: '#565AFD',
+            colorPrimaryHover: '#4549E0',
+            colorPrimaryActive: '#3E42D6',
             controlHeight: 36,
           },
           Select: {
@@ -41,24 +41,24 @@ export default function App() {
             controlHeight: 36,
           },
           Tabs: {
-            colorPrimary: '#6F2BDC',
-            colorPrimaryHover: '#5B21B6',
-            colorPrimaryActive: '#4C1D95',
+            colorPrimary: '#565AFD',
+            colorPrimaryHover: '#4549E0',
+            colorPrimaryActive: '#3E42D6',
           },
           Card: {
             borderRadiusLG: 12,
           },
           Menu: {
             itemBorderRadius: 8,
-            /* 菜单选中态浅紫背景与紫字 */
-            itemSelectedBg: '#F5EEFF',
-            itemSelectedColor: '#6F2BDC',
+            /* 菜单选中态浅色背景与主色字 */
+            itemSelectedBg: '#EEF0FF',
+            itemSelectedColor: '#565AFD',
           },
           Modal: {
-            /* 弹窗中的主色按钮统一紫色主题色 */
-            colorPrimary: '#6F2BDC',
-            colorPrimaryHover: '#5B21B6',
-            colorPrimaryActive: '#4C1D95',
+            /* 弹窗中的主色按钮统一主题色 */
+            colorPrimary: '#565AFD',
+            colorPrimaryHover: '#4549E0',
+            colorPrimaryActive: '#3E42D6',
           },
         },
       }}

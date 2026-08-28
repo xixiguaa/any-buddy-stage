@@ -45,25 +45,25 @@ export default function CategoryTabs({ activeCategory, onSelectCategory, categor
               padding: '10px 16px',
               borderRadius: '12px',
               border: isActive
-                ? '1.5px solid #6F2BDC'
+                ? '1.5px solid #565AFD'
                 : isHovered
-                ? '1.5px solid #d8b4fe'
+                ? '1.5px solid #D8DAFE'
                 : '1px solid #e2e8f0',
               background: isActive
-                ? '#F5EEFF'
+                ? '#EEF0FF'
                 : isHovered
-                ? '#FAF5FF'
+                ? '#F8F9FE'
                 : '#ffffff',
-              color: isActive ? '#6F2BDC' : isHovered ? '#6F2BDC' : '#334155',
+              color: isActive ? '#565AFD' : isHovered ? '#565AFD' : '#334155',
               fontSize: '13px',
               fontWeight: isActive ? 600 : 500,
               cursor: 'pointer',
               whiteSpace: 'nowrap',
               transition: 'all 0.2s cubic-bezier(0.4, 0, 0.2, 1)',
               boxShadow: isActive
-                ? '0 4px 14px rgba(111, 43, 220, 0.12)'
+                ? '0 4px 14px rgba(86, 90, 253, 0.12)'
                 : isHovered
-                ? '0 4px 12px rgba(111, 43, 220, 0.06)'
+                ? '0 4px 12px rgba(86, 90, 253, 0.06)'
                 : '0 1px 3px rgba(0, 0, 0, 0.02)',
               transform: isActive || isHovered ? 'translateY(-1px)' : 'translateY(0)',
               outline: 'none',
@@ -76,7 +76,7 @@ export default function CategoryTabs({ activeCategory, onSelectCategory, categor
                 style={{
                   fontSize: '11px',
                   fontWeight: isActive ? 600 : 400,
-                  color: isActive ? '#6F2BDC' : '#94a3b8',
+                  color: isActive ? '#565AFD' : '#94a3b8',
                   marginTop: '2px',
                 }}
               >

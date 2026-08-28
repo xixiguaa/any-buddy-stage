@@ -754,9 +754,17 @@ export default function TaskComposer({
               onClose={() => {
                 applyExpertSelection(null)
               }}
-              color="purple"
-              icon={<ThunderboltOutlined />}
-              style={{ borderRadius: '12px', padding: '2px 10px', fontSize: '12px', fontWeight: 600, margin: 0 }}
+              icon={<ThunderboltOutlined style={{ color: '#565AFD' }} />}
+              style={{
+                borderRadius: '12px',
+                padding: '2px 10px',
+                fontSize: '12px',
+                fontWeight: 600,
+                margin: 0,
+                background: '#EEF0FF',
+                color: '#565AFD',
+                border: '1px solid #D8DAFE',
+              }}
             >
               专家: {summonedExpert.name}
             </Tag>
@@ -771,9 +779,17 @@ export default function TaskComposer({
                 }
                 setActiveExpertTeamId(undefined)
               }}
-              color="purple"
-              icon={<TeamOutlined />}
-              style={{ borderRadius: '12px', padding: '2px 10px', fontSize: '12px', fontWeight: 600, margin: 0 }}
+              icon={<TeamOutlined style={{ color: '#565AFD' }} />}
+              style={{
+                borderRadius: '12px',
+                padding: '2px 10px',
+                fontSize: '12px',
+                fontWeight: 600,
+                margin: 0,
+                background: '#EEF0FF',
+                color: '#565AFD',
+                border: '1px solid #D8DAFE',
+              }}
             >
               专家团: {summonedExpertTeam.name} ({summonedExpertTeam.members.map(m => m.name).join(' / ')})
             </Tag>
@@ -1411,7 +1427,7 @@ export default function TaskComposer({
                         onMouseEnter={e => !isSelected && (e.currentTarget.style.background = '#f8fafc')}
                         onMouseLeave={e => !isSelected && (e.currentTarget.style.background = 'transparent')}
                       >
-                        <span style={{ fontSize: '12px', fontWeight: 600, color: isSelected ? '#6F2BDC' : '#334155' }}>
+                        <span style={{ fontSize: '12px', fontWeight: 600, color: isSelected ? '#565AFD' : '#334155' }}>
                           {opt.label}
                         </span>
                         <span style={{ fontSize: '10px', color: '#94a3b8', lineHeight: '1.3' }}>{opt.desc}</span>
@@ -1440,7 +1456,7 @@ export default function TaskComposer({
               <Button
                 type="text"
                 shape="circle"
-                icon={<PaperClipOutlined style={{ fontSize: '16px', color: attachedImages.length > 0 ? '#6F2BDC' : '#64748b' }} />}
+                icon={<PaperClipOutlined style={{ fontSize: '16px', color: attachedImages.length > 0 ? '#565AFD' : '#64748b' }} />}
                 onClick={handleTriggerImagePick}
                 disabled={busy}
                 aria-label="添加图片"
@@ -1448,7 +1464,7 @@ export default function TaskComposer({
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  background: attachedImages.length > 0 ? 'rgba(111, 43, 220, 0.08)' : 'transparent',
+                  background: attachedImages.length > 0 ? 'rgba(86, 90, 253, 0.08)' : 'transparent',
                 }}
               />
             </Badge>
@@ -1506,7 +1522,7 @@ export default function TaskComposer({
                   size="small"
                   style={{
                     textAlign: 'left',
-                    background: !workspaceId ? '#6F2BDC' : 'transparent',
+                    background: !workspaceId ? '#565AFD' : 'transparent',
                     color: !workspaceId ? '#ffffff' : '#334155',
                     borderRadius: '4px',
                   }}
@@ -1525,7 +1541,7 @@ export default function TaskComposer({
                     size="small"
                     style={{
                       textAlign: 'left',
-                      background: workspaceId === ws.id ? '#6F2BDC' : 'transparent',
+                      background: workspaceId === ws.id ? '#565AFD' : 'transparent',
                       color: workspaceId === ws.id ? '#ffffff' : '#334155',
                       borderRadius: '4px'
                     }}

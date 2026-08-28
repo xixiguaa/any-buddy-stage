@@ -152,29 +152,21 @@ export function TaskDetailProvider({ children }: { children: ReactNode }) {
 
   const lastMessage = messages[messages.length - 1]
 
-  // 监听路由参数 taskId 变化，自动触发全局任务选择
+  // 监听路由参数 taskId 变化，自动触发全局任务选择与重置触底标记
   useEffect(() => {
     if (taskId && selectedTaskId !== taskId) {
       selectTask(taskId).catch((error) => console.error(error))
     }
   }, [selectTask, selectedTaskId, taskId])
 
-  // 监听最新消息及 taskId 变更，自动滚动到底部
+  // 监听 taskId 切换，确保新任务默认开启触底跟随
   useEffect(() => {
-    const container = scrollContainerRef.current
-    if (!container) return
-
     const taskChanged = previousTaskIdRef.current !== taskId
     previousTaskIdRef.current = taskId
-
     if (taskChanged) {
       shouldAutoScrollRef.current = true
     }
-
-    if (shouldAutoScrollRef.current) {
-      container.scrollTop = container.scrollHeight
-    }
-  }, [lastMessage?.id, lastMessage?.content, taskId])
+  }, [taskId])
 
   const handleMessageScroll = () => {
     const container = scrollContainerRef.current
@@ -439,7 +431,7 @@ export function TaskDetailProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  const value: TaskDetailContextValue = {
+  const value: TaskDetailContextValue = useMemo(() => ({
     taskId,
     selectedTaskId,
     task,
@@ -504,7 +496,60 @@ export function TaskDetailProvider({ children }: { children: ReactNode }) {
     handleRejectPlan,
     handleApprovePlanWithFeedback,
     handleRejectPlanWithFeedback,
-  }
+  }), [
+    taskId,
+    selectedTaskId,
+    task,
+    messages,
+    drafts,
+    taskWorkspaces,
+    allAgentRuns,
+    taskEvents,
+    taskApprovals,
+    experts,
+    expertTeams,
+    workspaces,
+    agentRuns,
+    primaryWorkspace,
+    currentRun,
+    activeExpert,
+    activeExpertTeam,
+    availableExperts,
+    attachedWorkspaces,
+    pendingPlanApprovals,
+    activePlanApproval,
+    isPlanApprovalModalOpen,
+    pendingInterrupts,
+    pendingApprovalCount,
+    isAgentWorking,
+    artifacts,
+    isArtifactsPanelOpen,
+    selectedArtifact,
+    openedArtifacts,
+    isScanningArtifacts,
+    setIsArtifactsPanelOpen,
+    handleSelectArtifact,
+    closeArtifactTab,
+    scanArtifacts,
+    toggleArtifactsPanel,
+    openArtifactPreview,
+    editApprovalId,
+    editedArgsText,
+    closedPlanApprovalId,
+    selectTask,
+    sendMessage,
+    saveDraft,
+    clearDraft,
+    resumeInterruptedRun,
+    handleClearRuns,
+    handleOpenEditInterrupt,
+    handleResumeWithEditedArgs,
+    handleSwitchExpert,
+    handleApprovePlan,
+    handleRejectPlan,
+    handleApprovePlanWithFeedback,
+    handleRejectPlanWithFeedback,
+  ])
 
   return <TaskDetailContext.Provider value={value}>{children}</TaskDetailContext.Provider>
 }

@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useMemo, useState } from 'react'
+import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ChevronRight,
   Terminal,
@@ -611,7 +611,7 @@ const MessageItem = memo(function MessageItem({
         style={{
           maxWidth: '85%',
           padding: '12px 16px',
-          background: isUser ? '#6F2BDC' : isTool ? '#1e293b' : '#ffffff',
+          background: isUser ? '#565AFD' : isTool ? '#1e293b' : '#ffffff',
           color: isUser ? '#ffffff' : isTool ? '#38bdf8' : '#334155',
           boxShadow: '0 2px 8px rgba(0,0,0,0.02)',
           border: isUser ? 'none' : isStreamingAssistant ? '1px solid #bfdbfe' : '1px solid #e2e8f0',
@@ -731,16 +731,13 @@ const UnifiedMessageTimeline = memo(function UnifiedMessageTimeline({
     return sortTimelineMessages([...messages, ...streamingMessages])
   }, [activeExpert?.name, activeExpertTeam?.name, messages, streamingEntries])
 
-  useEffect(() => {
+  // 流式分块到达时，在布局就绪前同步锁定到底部，杜绝异步 RAF 滞后引起的跳动
+  useLayoutEffect(() => {
     if (streamingEntries.length === 0) return
-    if (typeof window === 'undefined') return
-    const raf = window.requestAnimationFrame(() => {
-      const container = scrollContainerRef.current
-      if (container && shouldAutoScrollRef.current) {
-        container.scrollTop = container.scrollHeight
-      }
-    })
-    return () => window.cancelAnimationFrame(raf)
+    const container = scrollContainerRef.current
+    if (container && shouldAutoScrollRef.current) {
+      container.scrollTop = container.scrollHeight
+    }
   }, [streamingDataKey, scrollContainerRef, shouldAutoScrollRef, streamingEntries.length])
 
   return (
@@ -763,7 +760,8 @@ const UnifiedMessageTimeline = memo(function UnifiedMessageTimeline({
  * 消息流列表容器组件
  */
 export default function TaskDetailMessageList() {
-  const { messages, isAgentWorking, activeExpert, activeExpertTeam, currentRun, scrollContainerRef, handleMessageScroll } = useTaskDetail()
+  const { messages, isAgentWorking, activeExpert, activeExpertTeam, currentRun, scrollContainerRef, handleMessageScroll, shouldAutoScrollRef } = useTaskDetail()
+  const bottomAnchorRef = useRef<HTMLDivElement>(null)
 
   // 计算每一轮 Agent Run 的最后一条 Assistant 消息 ID 集合
   const lastAssistantMessageIds = useMemo(() => {
@@ -797,6 +795,14 @@ export default function TaskDetailMessageList() {
     return ids
   }, [messages])
 
+  // 当新消息产生或执行状态变更时，在绘制前同步触底
+  useLayoutEffect(() => {
+    const container = scrollContainerRef.current
+    if (container && shouldAutoScrollRef.current) {
+      container.scrollTop = container.scrollHeight
+    }
+  }, [messages.length, isAgentWorking, scrollContainerRef, shouldAutoScrollRef])
+
   return (
     <div
       ref={scrollContainerRef}
@@ -805,6 +811,8 @@ export default function TaskDetailMessageList() {
       style={{
         flex: 1,
         overflowY: 'auto',
+        overflowAnchor: 'none',
+        scrollBehavior: 'auto',
         padding: '24px',
         background: '#ffffff',
         display: 'flex',
@@ -835,14 +843,14 @@ export default function TaskDetailMessageList() {
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-            <span className="pulsing-dot" style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: '#6F2BDC' }}></span>
+            <span className="pulsing-dot" style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: '#565AFD' }}></span>
             <span
               className="pulsing-dot"
-              style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: '#8b5cf6', animationDelay: '0.2s' }}
+              style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: '#7B7EFE', animationDelay: '0.2s' }}
             ></span>
             <span
               className="pulsing-dot"
-              style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: '#c084fc', animationDelay: '0.4s' }}
+              style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: '#A5A7FE', animationDelay: '0.4s' }}
             ></span>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
@@ -863,6 +871,9 @@ export default function TaskDetailMessageList() {
       )}
 
       {messages.length === 0 && <div style={{ flex: 1, display: 'grid', placeItems: 'center', color: '#94a3b8' }}>暂无对话记录，发送一条消息开始。</div>}
+
+      {/* 底部定位锚点 */}
+      <div ref={bottomAnchorRef} style={{ height: '1px', flexShrink: 0, pointerEvents: 'none', visibility: 'hidden' }} />
     </div>
   )
 }

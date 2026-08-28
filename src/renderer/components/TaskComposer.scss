@@ -2,24 +2,24 @@
    TaskComposer 模块 SCSS 样式
    ========================================== */
 
-$accent-purple: #6F2BDC;
-$accent-hover: #5B21B6;
-$purple-light: #e9d5ff;
-$purple-text: #a855f7;
-$border-focus: #6F2BDC;
+$accent-purple: #565AFD;
+$accent-hover: #4549E0;
+$purple-light: #EEF0FF;
+$purple-text: #565AFD;
+$border-focus: #565AFD;
 
 .task-composer-card {
-  border: 1.5px solid var(--accent-border, $purple-light);
+  border: 1.5px solid var(--accent-border, #D8DAFE);
   border-radius: 20px;
   padding: 16px 20px;
   background: #ffffff;
-  box-shadow: 0 8px 30px rgba(111, 43, 220, 0.04);
+  box-shadow: 0 8px 30px rgba(86, 90, 253, 0.04);
   transition: all 0.2s ease-in-out;
 
   &:focus-within,
   &:hover {
-    border-color: #6F2BDC !important;
-    box-shadow: 0 0 0 2px rgba(111, 43, 220, 0.15), 0 8px 30px rgba(111, 43, 220, 0.08) !important;
+    border-color: #565AFD !important;
+    box-shadow: 0 0 0 2px rgba(86, 90, 253, 0.15), 0 8px 30px rgba(86, 90, 253, 0.08) !important;
   }
 }
 
@@ -73,7 +73,7 @@ $border-focus: #6F2BDC;
     background-color: $accent-purple !important;
     color: #ffffff !important;
     border: none !important;
-    box-shadow: 0 4px 12px rgba(111, 43, 220, 0.25) !important;
+    box-shadow: 0 4px 12px rgba(86, 90, 253, 0.25) !important;
     font-weight: 600 !important;
     height: 36px !important;
     min-width: 36px !important;

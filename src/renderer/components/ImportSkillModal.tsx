@@ -75,10 +75,10 @@ export default function ImportSkillModal({ open, onCancel, onSuccess }: ImportSk
             onDragLeave={() => setIsDragging(false)}
             onDrop={handleDrop}
             style={{
-              /* 紫色主题拖拽高亮色 */
-              border: `2px dashed ${isDragging ? '#6F2BDC' : '#e2e8f0'}`,
+              /* 主题拖拽高亮色 */
+              border: `2px dashed ${isDragging ? '#565AFD' : '#e2e8f0'}`,
               borderRadius: 12,
-              backgroundColor: isDragging ? '#F5EEFF' : '#f8fafc',
+              backgroundColor: isDragging ? '#EEF0FF' : '#f8fafc',
               padding: '36px 20px',
               textAlign: 'center',
               cursor: 'pointer',

@@ -176,7 +176,7 @@ export default function InspirationDetailModal({
                 boxShadow: '0 2px 6px rgba(0, 0, 0, 0.02)',
               }}
             >
-              <EyeOutlined style={{ color: '#6F2BDC' }} />
+              <EyeOutlined style={{ color: '#565AFD' }} />
               <span>{detail.views} 次浏览</span>
             </div>
 
@@ -226,7 +226,7 @@ export default function InspirationDetailModal({
         <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
           <div style={{ position: 'relative' }}>
             <Avatar src={detail.authorAvatar} size={48} style={{ border: '2px solid #ffffff', boxShadow: '0 4px 12px rgba(0, 0, 0, 0.08)' }} />
-            <CheckCircleFilled style={{ position: 'absolute', bottom: 0, right: 0, color: '#6F2BDC', fontSize: '14px', background: '#ffffff', borderRadius: '50%' }} />
+            <CheckCircleFilled style={{ position: 'absolute', bottom: 0, right: 0, color: '#565AFD', fontSize: '14px', background: '#ffffff', borderRadius: '50%' }} />
           </div>
           <div>
             <div style={{ fontSize: '15px', fontWeight: 700, color: '#0f172a' }}>{detail.author}</div>
@@ -279,15 +279,15 @@ export default function InspirationDetailModal({
               padding: '9px 22px',
               borderRadius: '9999px',
               border: 'none',
-              background: 'linear-gradient(135deg, #7C3AED 0%, #6F2BDC 100%)',
+              background: 'linear-gradient(135deg, #7B7EFE 0%, #565AFD 100%)',
               color: '#ffffff',
               fontSize: '13px',
               fontWeight: 600,
               cursor: 'pointer',
               transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)',
               boxShadow: btnHovered
-                ? '0 8px 22px rgba(111, 43, 220, 0.45)'
-                : '0 4px 14px rgba(99, 102, 241, 0.28)',
+                ? '0 8px 22px rgba(86, 90, 253, 0.45)'
+                : '0 4px 14px rgba(86, 90, 253, 0.28)',
               transform: btnHovered ? 'translateY(-1.5px)' : 'translateY(0)',
               outline: 'none',
             }}
@@ -322,7 +322,7 @@ export default function InspirationDetailModal({
       {detail.highlights && detail.highlights.length > 0 && (
         <div style={{ marginBottom: '26px' }}>
           <div style={{ fontSize: '14px', fontWeight: 700, color: '#0f172a', marginBottom: '12px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <Sparkles size={16} style={{ color: '#6F2BDC' }} />
+            <Sparkles size={16} style={{ color: '#565AFD' }} />
             <span>创作亮点解析</span>
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '12px' }}>
@@ -359,9 +359,9 @@ export default function InspirationDetailModal({
           style={{
             padding: '16px 20px',
             borderRadius: '14px',
-            background: '#F5EEFF',
-            borderLeft: '4px solid #6F2BDC',
-            color: '#4C1D95',
+            background: '#EEF0FF',
+            borderLeft: '4px solid #565AFD',
+            color: '#3E42D6',
             fontSize: '14px',
             lineHeight: 1.7,
             fontWeight: 500,
@@ -375,7 +375,7 @@ export default function InspirationDetailModal({
         {detail.sections.map((sec, idx) => (
           <div key={idx} style={{ marginTop: '18px', padding: '0 2px' }}>
             <h4 style={{ fontSize: '15px', fontWeight: 700, color: '#0f172a', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <span style={{ width: '6px', height: '14px', borderRadius: '3px', background: '#6F2BDC' }} />
+              <span style={{ width: '6px', height: '14px', borderRadius: '3px', background: '#565AFD' }} />
               {sec.title}
             </h4>
             <p style={{ margin: 0, color: '#475569', fontSize: '14px', lineHeight: 1.75, letterSpacing: '0.01em' }}>
@@ -389,7 +389,7 @@ export default function InspirationDetailModal({
       {detail.references && detail.references.length > 0 && (
         <div style={{ marginBottom: '28px' }}>
           <div style={{ fontSize: '14px', fontWeight: 700, color: '#0f172a', marginBottom: '12px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <BookOutlined style={{ color: '#6F2BDC' }} />
+            <BookOutlined style={{ color: '#565AFD' }} />
             <span>参考资料与文献</span>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
