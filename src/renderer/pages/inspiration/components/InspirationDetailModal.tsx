@@ -71,7 +71,8 @@ export default function InspirationDetailModal({
       footer={null}
       width={780}
       centered
-      destroyOnClose
+      /* 关闭时销毁内部元素 */
+      destroyOnHidden
       closeIcon={
         <div
           style={{

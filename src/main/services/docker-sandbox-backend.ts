@@ -38,14 +38,36 @@ const IGNORED_ARTIFACT_FILES = new Set([
 
 /** 仅这些用户可直接使用的交付文件允许回传到宿主机。 */
 const ARTIFACT_FILE_EXTENSIONS = new Set([
+  // 办公文档与研究报告
   '.docx',
+  '.doc',
   '.xlsx',
+  '.xls',
+  '.csv',
   '.pptx',
+  '.ppt',
   '.pdf',
+  '.md',
+  '.markdown',
+  '.txt',
+  // 图片产物
   '.jpeg',
   '.jpg',
   '.png',
+  '.gif',
+  '.svg',
+  '.webp',
+  // 音视频产物
   '.mp4',
+  '.webm',
+  '.mov',
+  '.avi',
+  '.mkv',
+  '.mp3',
+  '.wav',
+  '.m4a',
+  '.aac',
+  '.flac',
 ]);
 
 /** 判断文件是否属于可以从沙箱导出的用户产物。 */
@@ -61,7 +83,7 @@ export function isAllowedArtifactFile(filePath: string): boolean {
     return false;
   }
 
-  return ARTIFACT_FILE_EXTENSIONS.has(path.posix.extname(fileName));
+  return ARTIFACT_FILE_EXTENSIONS.has(path.posix.extname(fileName).toLowerCase());
 }
 
 const FILE_OPERATION_ERRORS = new Set<FileOperationError>([

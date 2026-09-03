@@ -35,7 +35,8 @@ export default function VideoPreviewModal({ card, onClose, onOpenDetail, onCreat
       footer={null}
       width={840}
       centered
-      destroyOnClose
+      /* 关闭时销毁内部元素 */
+      destroyOnHidden
       closeIcon={
         <div style={{ padding: '6px', borderRadius: '50%', background: 'rgba(255, 255, 255, 0.1)', display: 'flex' }}>
           <CloseOutlined style={{ color: '#ffffff', fontSize: '14px' }} />

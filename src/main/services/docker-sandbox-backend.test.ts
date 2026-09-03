@@ -17,6 +17,10 @@ test('artifact export only allows user delivery formats', () => {
   assert.equal(isAllowedArtifactFile('deliverables/report.pdf'), true);
   assert.equal(isAllowedArtifactFile('deliverables/REPORT.DOCX'), true);
   assert.equal(isAllowedArtifactFile('deliverables/slide.pptx'), true);
+  assert.equal(isAllowedArtifactFile('deliverables/GPT-5.6产品调研报告.md'), true);
+  assert.equal(isAllowedArtifactFile('deliverables/report.markdown'), true);
+  assert.equal(isAllowedArtifactFile('deliverables/data.csv'), true);
+  assert.equal(isAllowedArtifactFile('deliverables/notes.txt'), true);
   assert.equal(isAllowedArtifactFile('deliverables/data.json'), false);
   assert.equal(isAllowedArtifactFile('src/main.ts'), false);
   assert.equal(isAllowedArtifactFile('scripts/setup.js'), false);

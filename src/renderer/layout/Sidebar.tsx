@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react'
-import type { ModelApiMode, TaskSummary } from '../../shared/types.js'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { ModelApiMode, TaskSummary, WorkspaceSummary } from '../../shared/types.js'
 import { NavLink, useNavigate, useLocation } from 'react-router-dom'
 import { Layout, Button, Badge, Modal, Input, Popover, Avatar, Dropdown, Space, Tag, Tooltip, Switch, Divider, Form, Card } from 'antd'
 import {
@@ -28,41 +28,142 @@ import CustomPopover from '../components/Popover.js'
 const { Sider } = Layout
 
 const TIME_FILTERS = [
-  { value: 'all', label: 'All time' },
-  { value: 'today', label: 'Today' },
-  { value: 'last_7_days', label: '7d' },
-  { value: 'last_30_days', label: '30d' },
+  { value: 'all', label: '全部时间' },
+  { value: 'today', label: '今天' },
+  { value: 'last_7_days', label: '最近 7 天' },
+  { value: 'last_30_days', label: '最近 30 天' },
 ] as const
 
 /**
- * 匹配任务更新时间范围
+ * 安全解析日期字符串（支持标准 ISO 字符串，以及形如 YYYY-MM-DD HH-mm-ss 等工作区命名时间戳）
  */
-function matchesTimeRange(updatedAt: string, timeRange: (typeof TIME_FILTERS)[number]['value']) {
+function parseDateSafe(dateStr?: string | null): Date | null {
+  if (!dateStr) return null
+
+  // 1. 优先尝试标准 Date 解析（如 ISO 8601: 2026-08-26T08:54:47.773Z）
+  const parsed = new Date(dateStr)
+  if (!Number.isNaN(parsed.getTime())) {
+    return parsed
+  }
+
+  // 2. 匹配 Windows 路径或默认工作区命名的 YYYY-MM-DD HH-mm-ss 或 YYYY-MM-DD 格式
+  const match = dateStr.match(/(\d{4})[/-](\d{1,2})[/-](\d{1,2})(?:[ T_]+(\d{1,2})[-:](\d{1,2})(?:[-:](\d{1,2}))?)?/)
+  if (match) {
+    const [, y, m, d, hh = '0', mm = '0', ss = '0'] = match
+    const date = new Date(Number(y), Number(m) - 1, Number(d), Number(hh), Number(mm), Number(ss))
+    if (!Number.isNaN(date.getTime())) {
+      return date
+    }
+  }
+
+  return null
+}
+
+/**
+ * 判断指定日期是否落在筛选时间范围内（全部时间、今天、最近 7 天、最近 30 天）
+ */
+function matchesTimeRange(dateInput: string | Date | null | undefined, timeRange: (typeof TIME_FILTERS)[number]['value']) {
   if (timeRange === 'all') {
     return true
   }
 
-  const updated = new Date(updatedAt)
-  if (Number.isNaN(updated.getTime())) {
+  const target = dateInput instanceof Date ? dateInput : parseDateSafe(dateInput)
+  if (!target) {
     return false
   }
 
   const now = new Date()
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  // 今天 00:00:00.000
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0)
+  // 今天 23:59:59.999
+  const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999)
 
   if (timeRange === 'today') {
-    return updated.getTime() >= startOfToday.getTime()
+    return target.getTime() >= startOfToday.getTime() && target.getTime() <= endOfToday.getTime()
   }
 
-  const daysBack = timeRange === 'last_7_days' ? 7 : 30
-  const cutoff = new Date(startOfToday)
-  cutoff.setDate(cutoff.getDate() - (daysBack - 1))
-  return updated.getTime() >= cutoff.getTime()
+  if (timeRange === 'last_7_days') {
+    // 最近 7 天：包含今天在内的前 7 个自然日（6 天前 00:00:00 至今天 23:59:59）
+    const startOf7Days = new Date(startOfToday)
+    startOf7Days.setDate(startOf7Days.getDate() - 6)
+    return target.getTime() >= startOf7Days.getTime() && target.getTime() <= endOfToday.getTime()
+  }
+
+  if (timeRange === 'last_30_days') {
+    // 最近 30 天：包含今天在内的前 30 个自然日（29 天前 00:00:00 至今天 23:59:59）
+    const startOf30Days = new Date(startOfToday)
+    startOf30Days.setDate(startOf30Days.getDate() - 29)
+    return target.getTime() >= startOf30Days.getTime() && target.getTime() <= endOfToday.getTime()
+  }
+
+  return true
+}
+
+/**
+ * 获取任务的真实业务基准时间（优先提取关联工作区的创建时间或名称日期，避免启动时后台刷新将 updatedAt 误置为当前时间）
+ */
+function getTaskEffectiveDate(task: TaskSummary, workspaces: WorkspaceSummary[]): Date | null {
+  // 1. 若任务本身包含 createdAt，优先使用
+  if ((task as any).createdAt) {
+    const d = parseDateSafe((task as any).createdAt)
+    if (d) return d
+  }
+
+  // 2. 从关联的主工作区获取创建时间或名称解析时间
+  if (task.primaryWorkspaceId) {
+    const ws = workspaces.find(w => w.id === task.primaryWorkspaceId)
+    if (ws) {
+      const d = parseDateSafe(ws.createdAt) || parseDateSafe(ws.name)
+      if (d) return d
+    }
+  }
+
+  // 3. 从任务关联的主工作区名称字符串提取（如默认命名的 2026-08-26 16-54-47）
+  if (task.primaryWorkspaceName) {
+    const d = parseDateSafe(task.primaryWorkspaceName)
+    if (d) return d
+  }
+
+  // 4. 兜底使用任务更新时间
+  return parseDateSafe(task.updatedAt)
+}
+
+/**
+ * 获取工作区的真实业务基准时间
+ */
+function getWorkspaceEffectiveDate(workspace: WorkspaceSummary): Date | null {
+  return parseDateSafe(workspace.createdAt) || parseDateSafe(workspace.name) || parseDateSafe(workspace.updatedAt)
+}
+
+// 缓存键：记录已加载完成但尚未点击查看的任务 ID 列表（持久化小绿点状态）
+const STORAGE_KEY_UNVIEWED_TASKS = 'stclaw:unviewed_completed_task_ids'
+
+// 读取未查看的小绿点任务 ID 集合
+function getUnviewedTaskIds(): Set<string> {
+  try {
+    // 清理早期版本的旧缓存键，防止旧数据污染
+    localStorage.removeItem('stclaw:viewed_task_completions')
+    const raw = localStorage.getItem(STORAGE_KEY_UNVIEWED_TASKS)
+    return raw ? new Set(JSON.parse(raw)) : new Set()
+  } catch {
+    return new Set()
+  }
+}
+
+// 保存未查看的小绿点任务 ID 集合到本地缓存（持久化保存）
+function saveUnviewedTaskIds(ids: Set<string>) {
+  try {
+    localStorage.setItem(STORAGE_KEY_UNVIEWED_TASKS, JSON.stringify(Array.from(ids)))
+  } catch {
+    // 忽略存储异常
+  }
 }
 
 export default function Sidebar() {
   const navigate = useNavigate()
   const location = useLocation()
+  const initialized = useAppStore(state => state.initialized)
+  const selectedTaskId = useAppStore(state => state.selectedTaskId)
   const tasks = useAppStore(state => state.tasks)
   const workspaces = useAppStore(state => state.workspaces)
   const search = useAppStore(state => state.sidebarSearch)
@@ -80,6 +181,65 @@ export default function Sidebar() {
   const clearDraft = useAppStore(state => state.clearDraft)
   const setSummonedExpert = useAppStore(state => state.setSummonedExpert)
   const setSummonedExpertTeam = useAppStore(state => state.setSummonedExpertTeam)
+
+  // 记录尚未点击查看的完成任务 ID 集合（用于精准控制小绿点，永久持久化到 localStorage）
+  const [unviewedTaskIds, setUnviewedTaskIds] = useState<Set<string>>(getUnviewedTaskIds)
+  // 记录上一次各任务的状态，用于精准检测“由运行中/加载中转为已完成”的状态跃迁
+  const prevTaskStatusMapRef = useRef<Record<string, string>>({})
+  const isInitialLoadRef = useRef(true)
+
+  // 监听任务状态变化：只有任务真正完成（running/queued/idle -> completed）时，才触发当前任务的小绿点
+  useEffect(() => {
+    const prevMap = prevTaskStatusMapRef.current
+
+    // 首次进入组件时仅记录现有任务的当前状态，避免历史已完成任务误亮绿点
+    if (isInitialLoadRef.current) {
+      if (tasks.length > 0) {
+        for (const t of tasks) {
+          prevMap[t.id] = t.status
+        }
+        isInitialLoadRef.current = false
+      }
+      return
+    }
+
+    const newlyCompletedIds: string[] = []
+    for (const t of tasks) {
+      const prevStatus = prevMap[t.id]
+      // 只有之前处于非 completed 状态，现在变为 completed 时，说明该任务刚加载执行完成
+      if (prevStatus && prevStatus !== 'completed' && t.status === 'completed') {
+        newlyCompletedIds.push(t.id)
+      }
+      prevMap[t.id] = t.status
+    }
+
+    if (newlyCompletedIds.length > 0) {
+      setUnviewedTaskIds(prev => {
+        const next = new Set(prev)
+        for (const id of newlyCompletedIds) {
+          next.add(id)
+        }
+        saveUnviewedTaskIds(next)
+        return next
+      })
+    }
+  }, [tasks])
+
+  // 标记任务为已查看：从集合中移除该任务 ID 并持久化，小绿点立即消失且永久生效
+  const markTaskAsViewed = (taskId: string) => {
+    setUnviewedTaskIds(prev => {
+      if (!prev.has(taskId)) return prev
+      const next = new Set(prev)
+      next.delete(taskId)
+      saveUnviewedTaskIds(next)
+      return next
+    })
+  }
+
+  // 判断任务是否需要显示绿色小圆点：任务状态为 completed 且处于未查看集合中
+  const isTaskUnviewed = (task: TaskSummary) => {
+    return task.status === 'completed' && unviewedTaskIds.has(task.id)
+  }
 
   // 路由跳转时清理新建任务草稿与全局专家选择
   const handleNavClick = () => {
@@ -126,21 +286,39 @@ export default function Sidebar() {
       if (statusFilter === 'failed' && task.status !== 'failed') {
         return false
       }
-      if (!matchesTimeRange(task.updatedAt, timeRange)) {
+      const taskDate = getTaskEffectiveDate(task, workspaces)
+      if (!matchesTimeRange(taskDate, timeRange)) {
         return false
       }
       if (!keyword) return true
       return `${task.title} ${task.primaryWorkspaceName ?? ''} ${task.status}`.toLowerCase().includes(keyword)
     })
-  }, [search, statusFilter, tasks, timeRange])
+  }, [search, statusFilter, tasks, timeRange, workspaces])
 
-  // 按工作空间聚合任务列表
+  // 按工作空间聚合任务列表，并联动时间筛选、状态筛选与关键词搜索
   const tasksByWorkspace = useMemo(() => {
-    return workspaces.map(workspace => ({
-      workspace,
-      tasks: filteredTasks.filter(task => task.primaryWorkspaceId === workspace.id),
-    }))
-  }, [filteredTasks, workspaces])
+    return workspaces
+      .map(workspace => {
+        const wsTasks = filteredTasks.filter(task => task.primaryWorkspaceId === workspace.id)
+        const wsDate = getWorkspaceEffectiveDate(workspace)
+        const wsMatchesTime = matchesTimeRange(wsDate, timeRange)
+        const wsMatchesKeyword = !search.trim() || workspace.name.toLowerCase().includes(search.trim().toLowerCase())
+
+        // 空间匹配展示条件：
+        // 1. 无筛选条件（全部时间、无搜索、全部状态）时展示所有空间
+        // 2. 有筛选条件时：该空间下包含符合筛选的任务，或者空间自身时间及关键词匹配（且状态筛选为全部）
+        const isMatched = (timeRange === 'all' && !search.trim() && statusFilter === 'all')
+          ? true
+          : (wsTasks.length > 0 || (wsMatchesTime && wsMatchesKeyword && statusFilter === 'all'))
+
+        return {
+          workspace,
+          tasks: wsTasks,
+          isMatched,
+        }
+      })
+      .filter(item => item.isMatched)
+  }, [filteredTasks, workspaces, timeRange, search, statusFilter])
 
   // 切换工作空间展开/收起状态
   function toggleWorkspace(workspaceId: string) {
@@ -269,16 +447,20 @@ export default function Sidebar() {
     )
   }
 
-  // 获取任务状态指示器（完成绿色圆点、失败红色圆点、运行中加载圈圈）
-  const getStatusTag = (status: string) => {
+  // 获取任务状态指示器（完成绿色圆点仅在未查看时显示、失败红色圆点、运行中加载圈圈）
+  const getStatusTag = (status: string, isUnviewed = false) => {
     switch (status) {
       case 'running':
         return <LoadingOutlined title="运行中" aria-label="运行中" spin style={{ color: '#565AFD', fontSize: '13px' }} />
       case 'completed':
+        // 绿色小圆仅仅表示任务加载成功后没有点击查看任务的情况，查看后这个小绿点应该消失
+        if (!isUnviewed) {
+          return null
+        }
         return (
           <span
-            title="已完成"
-            aria-label="已完成"
+            title="已完成(未查看)"
+            aria-label="已完成(未查看)"
             style={{
               width: '6px',
               height: '6px',
@@ -431,13 +613,26 @@ export default function Sidebar() {
                   src={logoImg}
                   alt="logo"
                   style={{
-                    height: '50px',
+                    height: '40px',
                     width: 'auto',
                     maxWidth: '100%',
                     objectFit: 'contain',
                     display: 'block',
                   }}
                 />
+                {/* 品牌名称标签：14px，苹方字体 */}
+                <span
+                  style={{
+                    fontSize: '14px',
+                    fontWeight: 600,
+                    fontFamily: '"PingFang SC", -apple-system, BlinkMacSystemFont, "Hiragino Sans GB", "Microsoft YaHei", sans-serif',
+                    color: '#0f172a',
+                    letterSpacing: '0.02em',
+                    lineHeight: 1,
+                  }}
+                >
+                  STclaw
+                </span>
               </div>
               <Space size={2}>
                 <Tooltip title="收起侧边栏">
@@ -470,8 +665,14 @@ export default function Sidebar() {
                     <Button
                       type="text"
                       size="small"
-                      icon={<FilterOutlined />}
-                      style={{ color: '#64748b', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                      icon={<FilterOutlined style={{ color: timeRange !== 'all' || statusFilter !== 'all' ? '#565AFD' : '#64748b' }} />}
+                      style={{
+                        color: timeRange !== 'all' || statusFilter !== 'all' ? '#565AFD' : '#64748b',
+                        backgroundColor: timeRange !== 'all' || statusFilter !== 'all' ? '#EEF0FF' : 'transparent',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center'
+                      }}
                     />
                   </Tooltip>
                 </Popover>
@@ -594,7 +795,10 @@ export default function Sidebar() {
                         <NavLink
                           key={task.id}
                           to={`/tasks/${task.id}`}
-                          onClick={handleNavClick}
+                          onClick={() => {
+                            handleNavClick()
+                            markTaskAsViewed(task.id)
+                          }}
                           onMouseEnter={() => setHoveredTopTaskId(task.id)}
                           onMouseLeave={() => setHoveredTopTaskId(null)}
                           className={() => `sidebar-nav-item ${isTopTaskActive ? 'active' : ''}`}
@@ -653,16 +857,15 @@ export default function Sidebar() {
                 >
                   <Space size={4}>
                     <span>空间</span>
-                    <Badge count={workspaces.length} size="small" style={{ backgroundColor: '#EEF0FF', color: '#565AFD', boxShadow: 'none' }} />
+                    <Badge count={tasksByWorkspace.length} size="small" style={{ backgroundColor: '#EEF0FF', color: '#565AFD', boxShadow: 'none' }} />
                   </Space>
                   {workspacesCollapsed ? <RightOutlined style={{ fontSize: '9px' }} /> : <DownOutlined style={{ fontSize: '9px' }} />}
                 </div>
 
                 {!workspacesCollapsed && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '6px', paddingLeft: '4px' }}>
-                    {tasksByWorkspace.map(({ workspace }) => {
+                    {tasksByWorkspace.map(({ workspace, tasks: wsTasksList }) => {
                       const expanded = expandedWorkspaceIds[workspace.id] ?? false
-                      const wsTasksList = tasks.filter(t => t.primaryWorkspaceId === workspace.id)
                       const isWorkspaceHovered = hoveredWorkspaceId === workspace.id
 
                       return (
@@ -812,7 +1015,10 @@ export default function Sidebar() {
                                   <NavLink
                                     key={task.id}
                                     to={`/tasks/${task.id}?from=space`}
-                                    onClick={handleNavClick}
+                                    onClick={() => {
+                                      handleNavClick()
+                                      markTaskAsViewed(task.id)
+                                    }}
                                     onMouseEnter={() => setHoveredSpaceTaskId(task.id)}
                                     onMouseLeave={() => setHoveredSpaceTaskId(null)}
                                     className={() => `workspace-task-link ${isSpaceTaskActive ? 'is-active' : ''}`}
@@ -850,7 +1056,7 @@ export default function Sidebar() {
                                           }}
                                         />
                                       ) : (
-                                        getStatusTag(task.status)
+                                        getStatusTag(task.status, isTaskUnviewed(task))
                                       )}
                                     </div>
                                   </NavLink>
@@ -864,6 +1070,9 @@ export default function Sidebar() {
                         </div>
                       )
                     })}
+                    {!tasksByWorkspace.length && (
+                      <div style={{ fontSize: '12px', color: '#94a3b8', padding: '8px', textAlign: 'center' }}>暂无空间</div>
+                    )}
                   </div>
                 )}
               </div>
@@ -920,12 +1129,18 @@ export default function Sidebar() {
       {/* 全局搜索弹窗 */}
       <Modal
         open={showSearchModal}
-        onCancel={() => setShowSearchModal(false)}
+        onCancel={() => {
+          setShowSearchModal(false)
+          setSidebarSearch('')
+        }}
+        /* 弹窗完全关闭后确保搜索词被清空 */
+        afterClose={() => setSidebarSearch('')}
         footer={null}
-        title="Search tasks"
+        title="搜索任务"
         width={560}
         centered
-        destroyOnClose
+        /* 关闭时销毁弹窗内的 DOM 元素 */
+        destroyOnHidden
         styles={{ body: { padding: '8px 0' } }}
       >
         <div style={{ padding: '0 16px 12px 16px' }}>
@@ -944,8 +1159,11 @@ export default function Sidebar() {
             <div
               key={task.id}
               onClick={() => {
+                markTaskAsViewed(task.id)
                 navigate(`/tasks/${task.id}`)
                 setShowSearchModal(false)
+                /* 选择任务跳转后清空搜索输入 */
+                setSidebarSearch('')
               }}
               style={{
                 padding: '10px 12px',
@@ -962,7 +1180,7 @@ export default function Sidebar() {
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <strong style={{ fontSize: '13px', color: '#1e293b' }}>{task.title}</strong>
-                {getStatusTag(task.status)}
+                {getStatusTag(task.status, isTaskUnviewed(task))}
               </div>
               <div style={{ display: 'flex', gap: '8px', fontSize: '11px', color: '#94a3b8' }}>
                 <span>{task.primaryWorkspaceName ?? 'No Workspace'}</span>
@@ -988,7 +1206,8 @@ export default function Sidebar() {
         footer={null}
         width={820}
         centered
-        destroyOnClose
+        /* 关闭时销毁弹窗内的 DOM 元素 */
+        destroyOnHidden
         styles={{ body: { padding: 0 } }}
       >
         <div style={{ display: 'flex', height: '560px', borderRadius: '12px', overflow: 'hidden' }}>

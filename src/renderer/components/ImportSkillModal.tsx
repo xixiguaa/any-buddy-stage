@@ -61,7 +61,8 @@ export default function ImportSkillModal({ open, onCancel, onSuccess }: ImportSk
       width={480}
       /* 垂直居中显示 Modal */
       centered
-      destroyOnClose
+      /* 关闭时销毁内部元素 */
+      destroyOnHidden
     >
       <Spin spinning={loading} tip="正在解压与校验技能包...">
         <div style={{ paddingTop: 12 }}>

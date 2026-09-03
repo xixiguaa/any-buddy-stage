@@ -86,6 +86,79 @@ export default function TaskDetailApprovalBar() {
         </div>
       )}
 
+      {/* 方案待确认常驻 Alert 提示条（当弹窗被用户关闭/稍后确认时展示，方便随时重新唤起或直接执行） */}
+      {activePlanApproval && !isPlanApprovalModalOpen && (
+        <div
+          style={{
+            padding: '12px 24px',
+            background: 'linear-gradient(90deg, #eff6ff 0%, #e0e7ff 100%)',
+            borderBottom: '1px solid #c7d2fe',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            boxShadow: 'inset 0 -2px 4px rgba(86, 90, 253, 0.03)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: '28px',
+                height: '28px',
+                borderRadius: '50%',
+                background: '#ffffff',
+                border: '1px solid #818cf8',
+                color: '#4f46e5',
+                boxShadow: '0 2px 4px rgba(79, 70, 229, 0.08)',
+              }}
+            >
+              <AlertCircle size={15} />
+            </span>
+            <div>
+              <div style={{ fontSize: '13px', fontWeight: 600, color: '#1e1b4b' }}>执行方案待确认</div>
+              <div style={{ fontSize: '11px', color: '#4338ca', marginTop: '1px' }}>
+                Agent 已生成分步执行方案，请审阅方案后继续执行。
+              </div>
+            </div>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <Button
+              size="small"
+              onClick={() => setClosedPlanApprovalId(null)}
+              style={{
+                borderRadius: '6px',
+                fontSize: '12px',
+                fontWeight: 500,
+                height: '28px',
+              }}
+            >
+              查看方案
+            </Button>
+            <Button
+              size="small"
+              type="primary"
+              icon={<Play size={12} style={{ marginRight: '2px' }} />}
+              onClick={() => void handleApprovePlanWithFeedback(activePlanApproval.id)}
+              style={{
+                background: '#565AFD',
+                borderColor: '#565AFD',
+                borderRadius: '6px',
+                fontSize: '12px',
+                fontWeight: 600,
+                boxShadow: '0 2px 6px rgba(86, 90, 253, 0.2)',
+                display: 'flex',
+                alignItems: 'center',
+                height: '28px',
+              }}
+            >
+              确认并执行
+            </Button>
+          </div>
+        </div>
+      )}
+
       {/* Plan 方案确认浮层 Modal */}
       {activePlanApproval && (
         <Modal
@@ -105,7 +178,7 @@ export default function TaskDetailApprovalBar() {
         >
           <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', padding: '12px 0 4px 0' }}>
             <div style={{ fontSize: '13px', color: '#475569', lineHeight: 1.5 }}>
-              Agent 已生成执行方案，请审阅方案内容。同意后将自动切换到 Craft 模式开始执行。
+              Agent 已生成分步执行方案。同意后将自动切换到 Craft 模式开始执行；若需查看历史消息，可点击“稍后确认”，后续可在消息列表随时重新唤起。
             </div>
             <div
               style={{
@@ -125,34 +198,56 @@ export default function TaskDetailApprovalBar() {
                 return planText ? renderMarkdown(planText) : activePlanApproval.reason
               })()}
             </div>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '6px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '6px' }}>
+              {/* 放弃方案按钮：明确拒绝方案行为，防止手误直接取消任务 */}
               <Button
                 danger
+                type="text"
                 size="middle"
                 icon={<XCircle size={14} style={{ marginRight: '2px' }} />}
-                onClick={() => void handleRejectPlanWithFeedback(activePlanApproval.id)}
-                style={{ borderRadius: '8px', fontWeight: 600, height: '36px' }}
-              >
-                取消
-              </Button>
-              {/* 使用主题色按钮 */}
-              <Button
-                type="primary"
-                size="middle"
-                icon={<Play size={14} style={{ marginRight: '4px' }} />}
-                onClick={() => void handleApprovePlanWithFeedback(activePlanApproval.id)}
-                style={{
-                  background: '#565AFD',
-                  borderColor: '#565AFD',
-                  borderRadius: '8px',
-                  fontWeight: 600,
-                  display: 'flex',
-                  alignItems: 'center',
-                  height: '36px',
+                onClick={() => {
+                  Modal.confirm({
+                    centered: true,
+                    title: '确认放弃此方案？',
+                    content: '放弃后该执行方案将被取消，任务将停止等待。',
+                    okText: '确认放弃',
+                    okType: 'danger',
+                    cancelText: '再想想',
+                    onOk: () => void handleRejectPlanWithFeedback(activePlanApproval.id),
+                  })
                 }}
+                style={{ borderRadius: '8px', fontWeight: 500, height: '36px' }}
               >
-                同意方案并执行
+                放弃方案
               </Button>
+              <div style={{ display: 'flex', gap: '10px' }}>
+                {/* 稍后确认按钮：仅关闭弹窗，不取消方案 */}
+                <Button
+                  size="middle"
+                  onClick={() => setClosedPlanApprovalId(activePlanApproval.id)}
+                  style={{ borderRadius: '8px', fontWeight: 500, height: '36px' }}
+                >
+                  稍后确认
+                </Button>
+                {/* 使用主题色按钮：同意方案并进入 Craft 模式执行 */}
+                <Button
+                  type="primary"
+                  size="middle"
+                  icon={<Play size={14} style={{ marginRight: '4px' }} />}
+                  onClick={() => void handleApprovePlanWithFeedback(activePlanApproval.id)}
+                  style={{
+                    background: '#565AFD',
+                    borderColor: '#565AFD',
+                    borderRadius: '8px',
+                    fontWeight: 600,
+                    display: 'flex',
+                    alignItems: 'center',
+                    height: '36px',
+                  }}
+                >
+                  同意方案并执行
+                </Button>
+              </div>
             </div>
           </div>
         </Modal>

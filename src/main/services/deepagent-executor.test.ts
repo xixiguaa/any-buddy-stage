@@ -11,7 +11,9 @@ import {
   isSuccessfulVideoGenerationResult,
   normalizeGatewayImageContent,
   normalizeSandboxOutputPaths,
+  requiresFileWrite,
   requiresVideoGeneration,
+  sanitizeUnexportedHostPaths,
   stripThinkingContent,
 } from './deepagent-executor.js';
 
@@ -198,6 +200,20 @@ test('Docker 产物路径会映射为真实本地工作区路径', () => {
   );
 });
 
+test('未实际同步到宿主机的产物路径会被正确校准标记，不虚报已保存到外部目录', () => {
+  const workspacePath = path.join(os.tmpdir(), 'stclaw-workspace', '2026-08-11 16-56-15');
+  const exportedFile = path.join(path.resolve(workspacePath), 'deliverables', 'exported.docx');
+  const unexportedFile = path.join(path.resolve(workspacePath), 'deliverables', 'missing.md');
+
+  const rawMessage = `文件已保存至： ${exportedFile} 以及 ${unexportedFile}`;
+  const sanitized = sanitizeUnexportedHostPaths(rawMessage, workspacePath, [exportedFile]);
+
+  assert.equal(
+    sanitized,
+    `文件已保存至： ${exportedFile} 以及 deliverables/missing.md（未同步到外部工作区）`,
+  );
+});
+
 test('第二次改写同路径产物时，按容器执行前快照同步到主机工作区', async (t) => {
   const workspacePath = await mkdtemp(path.join(os.tmpdir(), 'stclaw-artifact-sync-'));
   t.after(async () => {
@@ -297,3 +313,68 @@ test('宿主机文件在 Docker 运行期间被修改时不删除原文件', asy
   assert.equal(await readFile(oldFilePath, 'utf8'), '用户手动修改后的内容');
   assert.equal(await readFile(path.join(workspacePath, '新文件.docx'), 'utf8'), '沙箱生成内容');
 });
+
+test('requiresFileWrite 准确识别文件生成意图与排除 Plan 确认/纯文本任务', () => {
+  // 1. 真实明确的文件生成要求
+  assert.equal(requiresFileWrite('帮我写一份报告并保存为 report.md'), true);
+  assert.equal(requiresFileWrite('请根据数据生成一份 xlsx 报表'), true);
+  assert.equal(requiresFileWrite('将总结导出为 pdf 文档'), true);
+  assert.equal(requiresFileWrite('创建并输出 deliverables/summary.docx 文件'), true);
+
+  // 2. 明确的纯文本创作与免文件任务（不要求写文件）
+  assert.equal(requiresFileWrite('写一个500字的武松打虎剧本'), false);
+  assert.equal(requiresFileWrite('写一个短剧剧本，直接在对话中输出，无需保存文件'), false);
+  assert.equal(requiresFileWrite('纯文本创作任务，无需调用文件工具'), false);
+
+  // 3. 带有条件假设或说明性文本（不应被误判为写文件）
+  assert.equal(requiresFileWrite('如需存为 .md 或 .txt 文件可在确认时一并说明'), false);
+  assert.equal(requiresFileWrite('若您想调整或要求保存为文件，可点击取消'), false);
+
+  // 4. Plan 模式方案确认消息：纯文本剧本方案确认
+  const planApprovedContent = `我已确认以下执行方案。请严格按照该方案继续执行，不要重新规划。
+
+好的，收到任务。这是一个纯文本创作任务，无需调用文件或搜索工具，我直接先做需求分析并给出分步执行计划，请您确认后再动笔。
+
+## 需求分析
+- 主题：景阳冈武松打虎
+- 呈现方式：默认直接在对话中输出完整剧本（您未要求存文件）；如需存为 .md 或 .txt 文件可在确认时一并说明。
+
+## 分步执行计划
+第 1 步｜搭建框架与字数分配
+第 2 步｜撰写剧本正文
+第 3 步｜字数统计与润色
+第 4 步｜交付：在聊天中直接展示完成的剧本，并注明字数；如您要求保存文件，再按指定格式写入工作区。
+
+请点击确认开始撰写；若您想调整或要求保存为文件，可先点击取消。`;
+
+  // 传入历史消息：前序用户输入为“写一个500字武松打虎剧本”
+  const messagesContext = [
+    { role: 'user', content: '写一个500字武松打虎剧本' },
+    { role: 'assistant', content: '这是规划方案...' },
+    { role: 'user', content: planApprovedContent, metadata: { eventType: 'plan_approved' } },
+  ];
+
+  assert.equal(
+    requiresFileWrite(planApprovedContent, { messages: messagesContext }),
+    false,
+    'Plan 模式下的纯文本创作确认不应被误判为需要写入文件',
+  );
+
+  // 5. Plan 模式方案确认消息：用户原始需求确实要求了生成文件
+  const filePlanApprovedContent = `我已确认以下执行方案。请严格按照该方案继续执行，不要重新规划。
+
+规划方案：将数据分析结果写入 report.docx 并导出。`;
+
+  const fileMessagesContext = [
+    { role: 'user', content: '帮我分析销售数据并保存为 sales.xlsx 文件' },
+    { role: 'assistant', content: '方案已生成...' },
+    { role: 'user', content: filePlanApprovedContent, metadata: { eventType: 'plan_approved' } },
+  ];
+
+  assert.equal(
+    requiresFileWrite(filePlanApprovedContent, { messages: fileMessagesContext }),
+    true,
+    'Plan 模式下原始需求要求生成文件时，确认方案后应正确识别为需要写入文件',
+  );
+});
+

@@ -63,8 +63,31 @@ export function normalizeGatewayImageContent(content: unknown): unknown {
 
   let changed = false;
   const normalizedContent = content.map(item => {
-    if (!item || typeof item !== 'object' || (item as GatewayContentBlock).type !== 'image_url') {
+    if (!item || typeof item !== 'object') {
       return item;
+    }
+    const block = item as GatewayContentBlock;
+    // 处理标准 image 类型 Block，转换为 OpenAI 兼容的 image_url
+    if (block.type === 'image') {
+      changed = true;
+      if (typeof block.url === 'string' && block.url) {
+        return {
+          type: 'image_url',
+          image_url: { url: block.url },
+        };
+      }
+      if (typeof block.data === 'string' && block.data) {
+        const mimeType = typeof block.mimeType === 'string' && block.mimeType ? block.mimeType : 'image/png';
+        return {
+          type: 'image_url',
+          image_url: { url: `data:${mimeType};base64,${block.data}` },
+        };
+      }
+      // 不完整或缺少实际数据的图片块降级为文本占位，避免网关请求直接报错
+      return {
+        type: 'text',
+        text: '[图片内容不可用，已忽略]',
+      };
     }
     return item;
   });
@@ -226,6 +249,10 @@ export function normalizeSandboxOutputPaths(
     const dockerPathPattern = new RegExp(`${escapedDockerRoot}(?:/[^\\s\`"'<>()[\\]{}，。；：！？]*)?`, 'g');
     return value.replace(dockerPathPattern, dockerPath => {
       const relativePath = dockerPath.slice(dockerRoot.length).replace(/^\//, '');
+      // 若该相对路径为具体文件且属于不可同步的非产物格式，则不映射为外部工作区路径，避免误报保存至外部目录
+      if (relativePath && path.posix.extname(relativePath) && !isAllowedArtifactFile(relativePath)) {
+        return relativePath;
+      }
       return relativePath
         ? localWorkspaceRoot + path.sep + relativePath.replace(/\//g, path.sep)
         : localWorkspaceRoot;
@@ -234,6 +261,41 @@ export function normalizeSandboxOutputPaths(
 
   // 兼容当前容器工作区与旧的共享 Docker 根目录，确保用户不会看到容器内部路径。
   return mapDockerPath(mapDockerPath(content, containerWorkspaceRoot), DOCKER_SANDBOX_WORKDIR);
+}
+
+/**
+ * 校验并优化助手消息中的外部工作区路径展示：
+ * 若文本中声称某个文件保存在宿主机外部工作区目录，但该文件并未实际同步（既不在 exportedPaths 中，也不在本地磁盘上），
+ * 则将其替换为相对路径并标明未同步到外部工作区，避免误导用户。
+ */
+export function sanitizeUnexportedHostPaths(
+  content: string,
+  workspaceRoot: string,
+  exportedPaths: string[],
+): string {
+  if (!content) return content;
+  const localWorkspaceRoot = path.resolve(workspaceRoot);
+  const exportedNormalized = new Set(exportedPaths.map(p => path.resolve(p).toLowerCase()));
+
+  // 匹配宿主机绝对路径，如 C:\Users\...\xxx 或 /home/.../xxx
+  const escapedRoot = localWorkspaceRoot.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pathPattern = new RegExp(`${escapedRoot}([\\\\/][^\\s\`"'<>()[\\]{}，。；：！？]+)`, 'g');
+
+  return content.replace(pathPattern, (fullMatch, subPath) => {
+    const candidatePath = path.resolve(localWorkspaceRoot, subPath.replace(/^[\\/]/, ''));
+    const ext = path.extname(candidatePath);
+    // 仅针对包含扩展名的文件路径进行校验
+    if (!ext) {
+      return fullMatch;
+    }
+    // 如果已在导出的产物清单中，或者宿主机物理磁盘上真实存在，则保留该外部绝对路径
+    if (exportedNormalized.has(candidatePath.toLowerCase()) || existsSync(candidatePath)) {
+      return fullMatch;
+    }
+    // 未实际成功导出至外部工作区：将其回退为相对路径并清晰标明未同步
+    const relPath = path.relative(localWorkspaceRoot, candidatePath).replace(/\\/g, '/');
+    return `${relPath}（未同步到外部工作区）`;
+  });
 }
 
 /**
@@ -1068,10 +1130,66 @@ function readMessageId(message: unknown): string | undefined {
   return typeof id === 'string' && id ? id : undefined;
 }
 
-/** 判断用户是否明确要求把本轮结果写入文件。 */
-function requiresFileWrite(content: string | undefined): boolean {
+/** 判断消息是否属于 Plan 方案确认类型 */
+export function isPlanApprovalMessage(message?: { content?: string; metadata?: Record<string, unknown> } | null): boolean {
+  if (!message) return false;
+  if (message.metadata?.eventType === 'plan_approved') return true;
+  const text = (message.content ?? '').trim();
+  return /^我已确认(?:以下)?执行方案/i.test(text);
+}
+
+/** 判断内容是否明确表示属于纯文本创作或无需写入落盘文件 */
+export function isExplicitPlainTextOrNoFileRequest(content: string): boolean {
+  return /(?:纯文本|纯文字|无需|不需|不用|不要|未要求).{0,15}(?:调用文件|创建文件|生成文件|保存文件|写入文件|存文件|存为文件|落盘)|(?:默认直接在对话中输出|在聊天中直接展示|无需调用文件|未要求存文件)/i.test(content);
+}
+
+/**
+ * 判断用户或当前任务是否明确要求把本轮结果写入真实文件。
+ * 针对 Plan 模式方案确认、否定句、纯文本免文件说明进行了针对性校准，避免误伤纯文本创作。
+ */
+export function requiresFileWrite(
+  content: string | undefined,
+  options?: {
+    messages?: Array<{ role: string; content?: string; metadata?: Record<string, unknown> }>;
+  },
+): boolean {
   if (!content) return false;
-  return /(?:保存|输出|生成|创建|写入|导出|落盘).{0,24}(?:文件|文档|md|markdown|\.md)|(?:md|markdown|\.md).{0,24}(?:文件|文档)/i.test(content);
+
+  // 1. 若当前为 Plan 方案确认消息（以模板开头或带有 plan_approved 元数据）
+  if (isPlanApprovalMessage({ content, metadata: options?.messages?.[options.messages.length - 1]?.metadata })) {
+    // 方案本身若明确说明是纯文本任务或无需生成文件，则直接不要求写文件
+    if (isExplicitPlainTextOrNoFileRequest(content)) {
+      return false;
+    }
+
+    // 回溯寻找方案确认之前的真实用户原始意图，优先以用户的原始诉求为准
+    const userMessages = (options?.messages ?? []).filter(m => m.role === 'user');
+    const priorUserMessage = [...userMessages]
+      .reverse()
+      .find(m => !isPlanApprovalMessage(m));
+
+    if (priorUserMessage?.content) {
+      return requiresFileWrite(priorUserMessage.content);
+    }
+  }
+
+  // 2. 检查文本中是否已明确说明纯文本或无需文件写入
+  if (isExplicitPlainTextOrNoFileRequest(content)) {
+    return false;
+  }
+
+  // 3. 过滤掉提示中的假设条件句，如“如需保存为文件”、“若您想保存为 .md”等，避免误当成命令
+  const cleanedContent = content
+    .replace(/(?:如需|若需|如您要求|若您想|若想|可以|可先).{0,20}(?:保存|存为|生成|导出).{0,10}(?:文件|文档|\.md|\.txt)/gi, '')
+    .replace(/(?:未要求|无需|不用|不需|不要).{0,15}(?:存文件|保存文件|生成文件|写入文件|创建文件)/gi, '');
+
+  // 4. 精确检测正向文件生成诉求：
+  // 4.1 检测包含明确交付物扩展名的目标路径（如 deliverables/summary.docx、report.md 等）
+  const fileWithExtensionPattern = /(?:保存|输出|生成|创建|写入|导出|落盘|存至|另存|写一个|编辑|修改).{0,30}?[a-zA-Z0-9_\u4e00-\u9fa5\-\.\/\\\\]+\.(?:md|markdown|docx?|xlsx?|pptx?|pdf|txt|csv)\b/i;
+  // 4.2 检测包含文件/文档/表格/报表等实体词的正向操作
+  const fileEntityPattern = /(?:保存|输出|生成|创建|写入|导出|落盘|存至|另存)\s*(?:至|到|成|为)?\s*.{0,15}?(?:文件|文档|表格|报表|幻灯片|演示文稿|代码文件|\.?(?:md|markdown|docx?|xlsx?|pptx?|pdf|txt|csv)\b)/i;
+
+  return fileWithExtensionPattern.test(cleanedContent) || fileEntityPattern.test(cleanedContent);
 }
 
 /** 判断当前请求是否要求通过已选择的视频技能真正发起生成任务。 */
@@ -1195,7 +1313,9 @@ export class DeepAgentExecutor implements AgentExecutor {
     const latestUserMessage = [...(taskContext?.messages ?? [])]
       .reverse()
       .find(message => message.role === 'user');
-    const fileWriteRequired = requiresFileWrite(latestUserMessage?.content);
+    const fileWriteRequired = requiresFileWrite(latestUserMessage?.content, {
+      messages: taskContext?.messages,
+    });
     const videoGenerationRequired = requiresVideoGeneration(latestUserMessage?.content, context.task.skillIds);
 
     const backendRootDir = primaryWorkspace?.path ?? process.cwd();
@@ -1220,12 +1340,12 @@ export class DeepAgentExecutor implements AgentExecutor {
         '---',
         '【文件生成规范（必须严格遵守）】：',
         '1. 当前运行位于独立的本地 Docker 沙箱。创建、修改、生成或导出文件时，必须通过工具在沙箱内完成，禁止将执行过程视为对物理工作区的直接写入。',
-        '2. 沙箱运行成功结束后，应用只会回传 .docx、.xlsx、.pptx、.pdf、.jpeg/.jpg、.png、.mp4（大小写不敏感）；.js、.py、日志和依赖文件仅保留在 task 目录供后续参考，不得作为成果宣称已交付。',
+        '2. 沙箱运行成功结束后，应用只会回传文档报告类（.docx/.doc、.xlsx/.xls/.csv、.pptx/.ppt、.pdf、.md/.markdown、.txt）、图片（.png、.jpg/.jpeg、.gif、.svg、.webp）及音视频等交付成果文件（大小写不敏感）；.js、.py、日志和依赖文件仅保留在沙箱目录供执行参考，不得作为成果宣称已交付。',
         '3. 文件工具统一使用虚拟路径（如 /deliverables/report.md），禁止传入 /workspace/...；Shell 当前目录已是独立工作区，只能使用相对路径（如 deliverables/report.md）。',
         '4. 用户要求修改、完善、继续编辑、改名或调整已有文件时，必须先用 ls 或 glob 确认唯一的原文件；内容修改应直接 edit_file 原路径，改名必须使用 mv 原路径 新路径，禁止复制后保留原文件。',
         '5. 若未找到原文件或匹配到多个候选文件，必须向用户澄清，不能自行新建替代文件；用户未明确要求修改已有文件时，应视为新建文件，不得删除或覆盖已有文件。',
         '6. 发生改名或删除时，成功执行 mv/rm 后必须写入 /.stclaw-file-changes.json，格式为 {"changes":[{"type":"rename","sourcePath":"初稿.docx","targetPath":"终稿.docx"}]} 或 {"changes":[{"type":"delete","targetPath":"旧文件.docx"}]}；未提交该清单时应用不会删除宿主机文件。',
-        `7. 工具调用仍只使用 Docker 虚拟路径或相对路径；应用同步完成后，最终回复必须报告真实本地绝对路径，工作区根目录为：${backendRootDir}。禁止向用户展示 /workspace/... 等 Docker 路径。`,
+        `7. 工具调用仍只使用 Docker 虚拟路径或相对路径（如 deliverables/report.md）；在回复中说明产物时，仅需指出相对路径或成果名称。严禁自行凭空断言文件已保存到宿主机绝对物理路径，应用在运行完成并成功回传后会自动为用户展示已同步的本地绝对路径。`,
       ].join('\n')
       : [
         '2. 严禁在未真正发起工具调用生成物理文件的情况下，口头虚构或声称“文件已成功生成”。',
@@ -1810,10 +1930,18 @@ export class DeepAgentExecutor implements AgentExecutor {
           workspaceId,
         );
         sandboxOutputsExported = true;
-        if (exportedPaths.length > 0) {
+        const finalExportedPaths = exportedPaths ?? [];
+        // 若文本中提及外部工作区路径但实际并未成功落盘同步，回退为相对路径并标明未同步
+        completedMessage = sanitizeUnexportedHostPaths(completedMessage, backendRootDir, finalExportedPaths);
+        for (const msg of intermediateMessages) {
+          if (msg.content) {
+            msg.content = sanitizeUnexportedHostPaths(msg.content, backendRootDir, finalExportedPaths);
+          }
+        }
+        if (finalExportedPaths.length > 0) {
           completedMessage = [
             completedMessage,
-            `已同步到本地工作区：\n${exportedPaths.map(filePath => `- \`${filePath}\``).join('\n')}`,
+            `已同步到本地工作区：\n${finalExportedPaths.map(filePath => `- \`${filePath}\``).join('\n')}`,
           ].join('\n\n');
         }
         if (conflicts.length > 0) {

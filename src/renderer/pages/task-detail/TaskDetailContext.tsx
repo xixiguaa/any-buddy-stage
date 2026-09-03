@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, ReactNode } from 'react'
 import { useParams } from 'react-router-dom'
 import { Modal } from 'antd'
 import type {
@@ -93,6 +93,7 @@ export interface TaskDetailContextValue {
   handleRejectPlan: (approvalId: string) => Promise<void>
   handleApprovePlanWithFeedback: (approvalId: string) => Promise<void>
   handleRejectPlanWithFeedback: (approvalId: string) => Promise<void>
+  reopenPlanApprovalModal: (approvalId?: string) => void
 }
 
 const TaskDetailContext = createContext<TaskDetailContextValue | null>(null)
@@ -203,8 +204,18 @@ export function TaskDetailProvider({ children }: { children: ReactNode }) {
     () => taskApprovals.filter((appr) => appr.decision === 'pending' && isPlanApproval(appr)),
     [taskApprovals]
   )
+  // 恢复之前的方案提取逻辑，确保方案内容 100% 正确
   const activePlanApproval = pendingPlanApprovals[0]
   const isPlanApprovalModalOpen = Boolean(activePlanApproval && closedPlanApprovalId !== activePlanApproval.id)
+
+  // 当产生新一轮 Agent Run 时，自动重置已关闭的弹窗标记，确保新方案弹窗能正常弹出
+  const previousRunIdRef = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (currentRun?.id && previousRunIdRef.current !== currentRun.id) {
+      previousRunIdRef.current = currentRun.id
+      setClosedPlanApprovalId(null)
+    }
+  }, [currentRun?.id])
 
   const pendingInterrupts = useMemo(
     () => taskApprovals.filter((appr) => appr.decision === 'pending' && !isPlanApproval(appr)),
@@ -431,6 +442,11 @@ export function TaskDetailProvider({ children }: { children: ReactNode }) {
     }
   }
 
+  // 重新打开方案确认弹窗（例如从消息流卡片点击查看/确认）
+  const reopenPlanApprovalModal = useCallback((_approvalId?: string) => {
+    setClosedPlanApprovalId(null)
+  }, [])
+
   const value: TaskDetailContextValue = useMemo(() => ({
     taskId,
     selectedTaskId,
@@ -496,6 +512,7 @@ export function TaskDetailProvider({ children }: { children: ReactNode }) {
     handleRejectPlan,
     handleApprovePlanWithFeedback,
     handleRejectPlanWithFeedback,
+    reopenPlanApprovalModal,
   }), [
     taskId,
     selectedTaskId,
@@ -549,6 +566,7 @@ export function TaskDetailProvider({ children }: { children: ReactNode }) {
     handleRejectPlan,
     handleApprovePlanWithFeedback,
     handleRejectPlanWithFeedback,
+    reopenPlanApprovalModal,
   ])
 
   return <TaskDetailContext.Provider value={value}>{children}</TaskDetailContext.Provider>
