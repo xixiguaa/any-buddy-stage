@@ -36,6 +36,48 @@ const IGNORED_ARTIFACT_FILES = new Set([
   'bun.lockb',
 ]);
 
+/** 不属于用户成果的运行时环境、依赖与解释器缓存目录。 */
+const RUNTIME_ENVIRONMENT_DIRECTORIES = new Set([
+  'python',
+  'node_modules',
+  'venv',
+  '.venv',
+  'env',
+  '.env',
+  'virtualenv',
+  '.virtualenv',
+  'python_env',
+  'python-env',
+  '__pycache__',
+  'site-packages',
+  'scripts',
+  'lib',
+  'libs',
+  'include',
+  'build',
+  'dist',
+  '.pytest_cache',
+  '.mypy_cache',
+  '.ruff_cache',
+  '.tox',
+  '.conda',
+  'conda-meta',
+  'pip-wheel-metadata',
+]);
+
+/** 判断目录是否为不应参与工作区同步或技能镜像的运行时环境目录。 */
+export function isRuntimeEnvironmentDirectory(directoryName: string): boolean {
+  const normalized = directoryName.toLowerCase();
+  if (RUNTIME_ENVIRONMENT_DIRECTORIES.has(normalized)) {
+    return true;
+  }
+  // 匹配形如 env311, py310, my-venv, test_env, python, pythoncore-3.14-64 等环境目录
+  if (/^(?:\.?(?:venv|virtualenv|conda|pyenv)|(?:python|py|env)[-_0-9.]+|.*[-_](?:venv|env)|python|pythoncore.*)$/i.test(normalized)) {
+    return true;
+  }
+  return false;
+}
+
 /** 仅这些用户可直接使用的交付文件允许回传到宿主机。 */
 const ARTIFACT_FILE_EXTENSIONS = new Set([
   // 办公文档与研究报告
@@ -74,7 +116,7 @@ const ARTIFACT_FILE_EXTENSIONS = new Set([
 export function isAllowedArtifactFile(filePath: string): boolean {
   const normalizedPath = filePath.replace(/\\/g, '/').replace(/^\.\//, '');
   const pathSegments = normalizedPath.split('/').filter(Boolean);
-  if (pathSegments.some(segment => IGNORED_ARTIFACT_DIRECTORIES.has(segment))) {
+  if (pathSegments.some(segment => IGNORED_ARTIFACT_DIRECTORIES.has(segment) || isRuntimeEnvironmentDirectory(segment))) {
     return false;
   }
 
@@ -531,6 +573,11 @@ export class DockerSandboxBackend extends BaseSandbox {
     if (maxConcurrent > 0) {
       DockerSandboxBackend.agentTaskSemaphore.configure(maxConcurrent);
     }
+  }
+
+  /** 判断当前是否有激活或预热过的 Docker 沙箱实例。 */
+  static hasActiveSandboxes(): boolean {
+    return Boolean(DockerSandboxBackend.globalSandboxEntry) || DockerSandboxBackend.runSandboxBackends.size > 0;
   }
 
   /** 预热全局沙箱，确保调用方返回时容器已完成创建。 */
@@ -1536,8 +1583,8 @@ export class DockerSandboxBackend extends BaseSandbox {
     if (detail) {
       message += '：' + detail;
     }
-    if (/failed to connect to the docker API|dockerDesktopLinuxEngine|daemon is not running/i.test(detail)) {
-      message += '（提示：本机 Docker Desktop 或 Docker Daemon 未启动，请先打开 Docker 并确保 Engine 处于 Running 状态。）';
+    if (isDockerUnavailableError(detail) || isDockerUnavailableError(message)) {
+      message += '（提示：本机 Docker Desktop 或 Docker 服务未启动，请先打开 Docker 并确保 Engine 处于 Running 状态；如无需 Docker 运行，可在任务设置中将权限模式切换为“完全访问权限”。）';
     }
     return message;
   }
@@ -1642,4 +1689,36 @@ function parseEnvironmentNumber(
     throw new Error(name + ' 必须是大于 0 的数字。');
   }
   return parsed;
+}
+
+/**
+ * 判断错误是否是由于本地 Docker 未启动、Docker 服务未就绪或未安装 Docker 导致的。
+ * 覆盖 Windows 命名管道/权限、Linux/macOS 守护进程套接字、连接被拒及 ENOENT 命令未找到等场景。
+ */
+export function isDockerUnavailableError(errorOrMessage: unknown): boolean {
+  if (!errorOrMessage) return false;
+  const message = errorOrMessage instanceof Error
+    ? `${errorOrMessage.message} ${errorOrMessage.name} ${(errorOrMessage as { code?: string }).code || ''}`
+    : String(errorOrMessage);
+
+  return (
+    // 命令未找到或 spawn ENOENT
+    /ENOENT|command not found|is not recognized as an internal or external command/i.test(message) ||
+    // Docker daemon 未运行 / 无法连接 API
+    /failed to connect to the docker API/i.test(message) ||
+    /daemon is not running/i.test(message) ||
+    /is the docker daemon running/i.test(message) ||
+    /cannot connect to the docker daemon/i.test(message) ||
+    /dockerDesktopLinuxEngine/i.test(message) ||
+    // Windows 命名管道不存在或服务未启动
+    /open \/\/\.\/pipe\/docker_engine/i.test(message) ||
+    /open \/\/\.\/pipe\/dockerDesktopLinuxEngine/i.test(message) ||
+    /The system cannot find the file specified/i.test(message) ||
+    // Windows 权限提示（通常由于 daemon 未运行导致 pipe 不存在）
+    /must be run with elevated privileges to connect/i.test(message) ||
+    // Linux/macOS socket 文件不存在或连接被拒绝
+    /dial unix .*docker\.sock/i.test(message) ||
+    /connect: connection refused/i.test(message) ||
+    /error during connect/i.test(message)
+  );
 }

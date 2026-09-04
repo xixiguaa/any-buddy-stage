@@ -13,6 +13,7 @@ import type {
   TaskWorkspaceContext,
   WorkspaceSummary,
   WorkspaceArtifact,
+  TaskAttachment,
 } from '../../../shared/types.js'
 import { createStclawClients } from '../../api/clients.js'
 import { rendererApi } from '../../api/bridge.js'
@@ -79,7 +80,7 @@ export interface TaskDetailContextValue {
 
   // 核心操作 API
   selectTask: (taskId: string) => Promise<void>
-  sendMessage: (taskId: string, content: string, images?: string[]) => Promise<void>
+  sendMessage: (taskId: string, content: string, images?: string[], attachments?: TaskAttachment[]) => Promise<void>
   saveDraft: (taskId: string, draft: Omit<TaskDraft, 'taskId' | 'updatedAt'>) => Promise<void>
   clearDraft: (taskId: string) => Promise<void>
   resumeInterruptedRun: (approvalId: string, action: 'resume' | 'resume_with_edits' | 'cancel', editedArgs?: Record<string, unknown>) => Promise<void>

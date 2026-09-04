@@ -11,7 +11,13 @@ import { z } from 'zod';
 import type { AppService } from './app-service.js';
 import type { AgentExecutor, ExecuteAgentParams } from './agent-executor.js';
 import { OpenAIModelService } from './openai-model-service.js';
-import { DOCKER_SANDBOX_WORKDIR, isAllowedArtifactFile, DockerSandboxBackend, DEFAULT_MAX_CONCURRENT_AGENT_TASKS } from './docker-sandbox-backend.js';
+import {
+  DOCKER_SANDBOX_WORKDIR,
+  isAllowedArtifactFile,
+  isRuntimeEnvironmentDirectory,
+  DockerSandboxBackend,
+  DEFAULT_MAX_CONCURRENT_AGENT_TASKS,
+} from './docker-sandbox-backend.js';
 import type { ModelMessage, ResolvedModelConfig, ToolDefinition, ToolExecutionResult } from './agent-runtime-types.js';
 import { AgentApprovalPendingError, ModelApiModeMismatchError } from './agent-runtime-types.js';
 
@@ -19,6 +25,261 @@ type DockerSandboxBackendInstance = DockerSandboxBackend;
 
 function isDockerSandboxBackend(candidate: unknown): candidate is DockerSandboxBackendInstance {
   return candidate instanceof DockerSandboxBackend;
+}
+
+type CommandExecutionResult = {
+  output: string;
+  exitCode: number | null;
+  truncated?: boolean;
+};
+
+type CommandExecutionBackend<TResult extends CommandExecutionResult = CommandExecutionResult> = {
+  execute(command: string): Promise<TResult>;
+};
+
+/** 返回工作区内创建 Python 运行时环境的命令拦截原因。 */
+export function getWorkspaceRuntimeProvisioningBlockReason(command: string): string | null {
+  const shellSegment = '(?:^|(?:&&|\\|\\||;|\\n)\\s*)';
+  const pythonCommand = '(?:python(?:3(?:\\.\\d+)?)?(?:\\.exe)?|py(?:\\.exe)?)';
+  const createsVirtualEnvironment = new RegExp(
+    `${shellSegment}${pythonCommand}\\s+-m\\s+(?:venv|virtualenv)\\b|` +
+      `${shellSegment}(?:virtualenv|uv\\s+venv|poetry\\s+env\\s+use|pipenv\\s+(?:--python|install)|conda\\s+create)\\b`,
+    'i',
+  );
+  const installsPythonPackagesIntoWorkspace = new RegExp(
+    `${shellSegment}(?:${pythonCommand}\\s+-m\\s+)?pip(?:3)?\\s+install[^\\r\\n]*(?:--target|--prefix|--root|\\s-t(?:\\s|=))`,
+    'i',
+  );
+  const installsPythonRuntime = new RegExp(
+    `${shellSegment}${pythonCommand}\\s+install\\b`,
+    'i',
+  );
+
+  if (createsVirtualEnvironment.test(command)) {
+    return '禁止在任务工作区创建 Python 虚拟环境。系统全局已提供 Python 环境，请直接使用系统环境或按全局规范处理。';
+  }
+  if (installsPythonPackagesIntoWorkspace.test(command)) {
+    return '禁止通过 pip --target/--prefix/--root 将 Python 包安装到任务工作区。请直接使用全局环境或技能自身的外部缓存。';
+  }
+  if (installsPythonRuntime.test(command)) {
+    return '禁止在任务工作区执行 py/python install 下载安装 Python 运行时。系统全局已配置 Python 环境，请直接调用全局路径。';
+  }
+  return null;
+}
+
+/** 在后端层拒绝会把 Python 环境写入任务工作区的命令，避免仅依赖提示词约束。 */
+function installWorkspaceRuntimeProvisioningGuard<TResult extends CommandExecutionResult>(
+  backend: CommandExecutionBackend<TResult>,
+): () => void {
+  const originalExecute = backend.execute.bind(backend);
+  backend.execute = async (command: string): Promise<TResult> => {
+    const blockReason = getWorkspaceRuntimeProvisioningBlockReason(command);
+    if (blockReason) {
+      return {
+        output: `[STclaw] ${blockReason}`,
+        exitCode: 1,
+        truncated: false,
+      } as TResult;
+    }
+    return originalExecute(command);
+  };
+  return () => {
+    backend.execute = originalExecute;
+  };
+}
+
+export type RuntimeAvailability = {
+  pythonAvailable: boolean;
+  nodeAvailable: boolean;
+  pythonPath?: string;
+  nodePath?: string;
+};
+
+/**
+ * 探测当前宿主机中真实可用的全局 Python 路径
+ */
+async function probeGlobalPython(backend: CommandExecutionBackend): Promise<{ available: boolean; path?: string }> {
+  const isWindows = process.platform === 'win32';
+  try {
+    const probeCmd = isWindows ? 'where.exe python' : 'which python3 || which python';
+    const result = await backend.execute(probeCmd);
+    if (result.exitCode === 0 && result.output) {
+      const lines = result.output.split(/[\r\n]+/).map(line => line.trim()).filter(Boolean);
+      // Windows 下主动排除包含 WindowsApps 的商店占位桩，锁定真实运行环境
+      const realPath = lines.find(line => !line.toLowerCase().includes('windowsapps'));
+      if (realPath) {
+        return { available: true, path: realPath };
+      } else if (lines.length > 0) {
+        return { available: true, path: lines[0] };
+      }
+    }
+  } catch {
+    // 忽略探测异常
+  }
+
+  // 兜底探测 py 启动器
+  try {
+    const pyCheck = await backend.execute('py --version');
+    if (pyCheck.exitCode === 0) {
+      const pyExec = await backend.execute('py -c "import sys; print(sys.executable)"');
+      if (pyExec.exitCode === 0 && pyExec.output) {
+        const detected = pyExec.output.split(/[\r\n]+/).map(l => l.trim()).find(Boolean);
+        if (detected) return { available: true, path: detected };
+      }
+      return { available: true };
+    }
+  } catch {
+    // 忽略异常
+  }
+
+  // 兜底扫描 Windows 常见全局安装路径
+  if (isWindows) {
+    const candidatePaths = [
+      'C:\\Program Files\\Python312\\python.exe',
+      'C:\\Program Files\\Python311\\python.exe',
+      'C:\\Program Files\\Python310\\python.exe',
+    ];
+    const localAppData = process.env.LOCALAPPDATA;
+    if (localAppData) {
+      candidatePaths.push(
+        path.join(localAppData, 'Programs', 'Python', 'Python312', 'python.exe'),
+        path.join(localAppData, 'Programs', 'Python', 'Python311', 'python.exe'),
+        path.join(localAppData, 'Programs', 'Python', 'Python310', 'python.exe'),
+      );
+    }
+    for (const candidate of candidatePaths) {
+      if (existsSync(candidate)) {
+        return { available: true, path: candidate };
+      }
+    }
+  }
+
+  return { available: false };
+}
+
+/**
+ * 探测当前宿主机中真实可用的全局 Node.js 路径
+ */
+async function probeGlobalNode(backend: CommandExecutionBackend): Promise<{ available: boolean; path?: string }> {
+  const isWindows = process.platform === 'win32';
+  try {
+    const probeCmd = isWindows ? 'where.exe node' : 'which node';
+    const result = await backend.execute(probeCmd);
+    if (result.exitCode === 0 && result.output) {
+      const lines = result.output.split(/[\r\n]+/).map(line => line.trim()).filter(Boolean);
+      if (lines.length > 0) {
+        return { available: true, path: lines[0] };
+      }
+    }
+  } catch {
+    // 忽略探测异常
+  }
+
+  // 兜底扫描 Windows 常见全局安装路径
+  if (isWindows) {
+    const candidatePaths = [
+      'C:\\Program Files\\nodejs\\node.exe',
+      'C:\\Program Files (x86)\\nodejs\\node.exe',
+    ];
+    const localAppData = process.env.LOCALAPPDATA;
+    if (localAppData) {
+      candidatePaths.push(path.join(localAppData, 'Programs', 'node', 'node.exe'));
+    }
+    for (const candidate of candidatePaths) {
+      if (existsSync(candidate)) {
+        return { available: true, path: candidate };
+      }
+    }
+  }
+
+  return { available: false };
+}
+
+/**
+ * 方案 A：缺失全局环境时，尝试通过系统包管理器（Windows 下优先使用 winget）全局静默安装 Python
+ */
+async function attemptInstallGlobalPython(backend: CommandExecutionBackend): Promise<{ available: boolean; path?: string }> {
+  const isWindows = process.platform === 'win32';
+  console.log('[RuntimeProvisioning] 宿主机全局未检测到 Python 环境，正在尝试调用系统包管理器全局安装...');
+
+  try {
+    if (isWindows) {
+      // 检查 winget 包管理器是否可用
+      const wingetCheck = await backend.execute('winget --version');
+      if (wingetCheck.exitCode === 0) {
+        console.log('[RuntimeProvisioning] 正在通过 winget 静默安装 Python.Python.3.12...');
+        await backend.execute('winget install --id Python.Python.3.12 --exact --silent --accept-source-agreements --accept-package-agreements');
+      }
+    } else {
+      // Linux 下若具备 apt，尝试全局安装
+      const whichApt = await backend.execute('which apt-get');
+      if (whichApt.exitCode === 0) {
+        await backend.execute('sudo apt-get update && sudo apt-get install -y python3 python3-pip');
+      }
+    }
+  } catch (error) {
+    console.warn('[RuntimeProvisioning] 全局安装 Python 尝试失败:', error);
+  }
+
+  // 安装完成后再次探测，确认是否已成功可用并获取其真实物理路径
+  return probeGlobalPython(backend);
+}
+
+/**
+ * 方案 A：缺失全局环境时，尝试通过系统包管理器（Windows 下优先使用 winget）全局静默安装 Node.js
+ */
+async function attemptInstallGlobalNode(backend: CommandExecutionBackend): Promise<{ available: boolean; path?: string }> {
+  const isWindows = process.platform === 'win32';
+  console.log('[RuntimeProvisioning] 宿主机全局未检测到 Node.js 环境，正在尝试调用系统包管理器全局安装...');
+
+  try {
+    if (isWindows) {
+      // 检查 winget 包管理器是否可用
+      const wingetCheck = await backend.execute('winget --version');
+      if (wingetCheck.exitCode === 0) {
+        console.log('[RuntimeProvisioning] 正在通过 winget 静默安装 OpenJS.NodeJS.LTS...');
+        await backend.execute('winget install --id OpenJS.NodeJS.LTS --exact --silent --accept-source-agreements --accept-package-agreements');
+      }
+    } else {
+      const whichApt = await backend.execute('which apt-get');
+      if (whichApt.exitCode === 0) {
+        await backend.execute('sudo apt-get update && sudo apt-get install -y nodejs npm');
+      }
+    }
+  } catch (error) {
+    console.warn('[RuntimeProvisioning] 全局安装 Node.js 尝试失败:', error);
+  }
+
+  // 安装完成后再次探测
+  return probeGlobalNode(backend);
+}
+
+/**
+ * 执行前动态检测当前电脑中真实可用的 Python 与 Node 全局绝对路径。
+ * 遵循规范：先检测系统全局环境；已有则直接使用避免重复安装；
+ * 若全局缺失对应环境，则通过系统包管理器（方案A）全局安装到系统目录并直接复用。
+ */
+export async function inspectRuntimeAvailability(backend: CommandExecutionBackend): Promise<RuntimeAvailability> {
+  // 1. 探测当前机器的全局 Python 真实绝对路径
+  let pythonProbe = await probeGlobalPython(backend);
+  if (!pythonProbe.available) {
+    // 全局未找到对应环境路径：自动尝试通过系统包管理器全局安装，并确保可用供后续复用
+    pythonProbe = await attemptInstallGlobalPython(backend);
+  }
+
+  // 2. 探测当前机器的全局 Node 真实绝对路径
+  let nodeProbe = await probeGlobalNode(backend);
+  if (!nodeProbe.available) {
+    // 全局未找到对应环境路径：自动尝试通过系统包管理器全局安装，并确保可用供后续复用
+    nodeProbe = await attemptInstallGlobalNode(backend);
+  }
+
+  return {
+    pythonAvailable: pythonProbe.available,
+    nodeAvailable: nodeProbe.available,
+    pythonPath: pythonProbe.path,
+    nodePath: nodeProbe.path,
+  };
 }
 
 // STclaw 只允许显式专家团成员作为子 Agent，禁用 DeepAgents 默认通用子 Agent。
@@ -237,12 +498,13 @@ export function stripThinkingContent(content: string): string {
   return withoutThinkBlocks.replace(/<(?:t(?:h(?:i(?:n(?:k)?)?)?)?)?$/i, '').trim();
 }
 
-/** 将用户可见文本中的 Docker 路径映射为真实本地工作区路径。 */
+/** 将用户可见文本中的 Docker 路径与相对产物路径（如 deliverables/xxx）映射为真实本地工作区绝对路径。 */
 export function normalizeSandboxOutputPaths(
   content: string,
   workspaceRoot: string,
   containerWorkspaceRoot = DOCKER_SANDBOX_WORKDIR,
 ): string {
+  if (!content) return content;
   const localWorkspaceRoot = path.resolve(workspaceRoot);
   const mapDockerPath = (value: string, dockerRoot: string) => {
     const escapedDockerRoot = dockerRoot.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -259,8 +521,36 @@ export function normalizeSandboxOutputPaths(
     });
   };
 
-  // 兼容当前容器工作区与旧的共享 Docker 根目录，确保用户不会看到容器内部路径。
-  return mapDockerPath(mapDockerPath(content, containerWorkspaceRoot), DOCKER_SANDBOX_WORKDIR);
+  // 1. 兼容当前容器工作区与旧的共享 Docker 根目录，确保用户不会看到容器内部路径。
+  let normalized = containerWorkspaceRoot
+    ? mapDockerPath(content, containerWorkspaceRoot)
+    : content;
+  normalized = mapDockerPath(normalized, DOCKER_SANDBOX_WORKDIR);
+
+  // 2. 将 deliverables/...、/deliverables/...、./deliverables/... 等相对产物路径映射为宿主机真实完整路径
+  const relativeDeliverablesPattern = /(^|[^a-zA-Z0-9_\-\\/])(?:\.\/|\/|\.\\|\\)?(deliverables[\\/][^\s\`"'<>()\[\]{}，。；：！？]+)/g;
+  normalized = normalized.replace(relativeDeliverablesPattern, (match, prefix, relativePath) => {
+    const normalizedRelative = relativePath.replace(/\\/g, '/');
+    const ext = path.posix.extname(normalizedRelative);
+    // 若包含扩展名且属于不可作为交付成果的文件格式，则保持原样不映射
+    if (ext && !isAllowedArtifactFile(normalizedRelative)) {
+      return match;
+    }
+    const fullPath = localWorkspaceRoot + path.sep + normalizedRelative.replace(/\//g, path.sep);
+    return `${prefix}${fullPath}`;
+  });
+
+  // 3. 兼容匹配根目录下的虚拟相对产物路径（如 ./report.docx、/report.docx）并映射为宿主机绝对路径
+  const rootRelativePattern = /(^|[^a-zA-Z0-9_\-\\/])(?:\.\/|\/|\.\\)([^\s\`"'<>()\[\]{}，。；：！？\\/]+\.(?:docx?|xlsx?|pptx?|pdf|txt|csv|md|markdown))\b/gi;
+  normalized = normalized.replace(rootRelativePattern, (match, prefix, fileName) => {
+    if (!isAllowedArtifactFile(fileName)) {
+      return match;
+    }
+    const fullPath = localWorkspaceRoot + path.sep + fileName;
+    return `${prefix}${fullPath}`;
+  });
+
+  return normalized;
 }
 
 /**
@@ -473,7 +763,11 @@ async function loadInitialWorkspaceFiles(rootDir: string, maxFiles = 2000, maxFi
         if (Object.keys(initialFiles).length >= maxFiles) break;
         const fullPath = path.join(dir, entry.name);
         if (entry.isDirectory()) {
-          if (!ignoredDirs.has(entry.name) && !entry.name.startsWith('.')) {
+          // 附件暂存目录虽为隐藏目录，但需要同步到 Docker 后端供 Agent 读取；运行时环境目录一律排除。
+          if (
+            ((!ignoredDirs.has(entry.name) && !isRuntimeEnvironmentDirectory(entry.name) && !entry.name.startsWith('.'))
+              || entry.name === '.stclaw-inputs')
+          ) {
             await walk(fullPath);
           }
         } else if (entry.isFile()) {
@@ -497,6 +791,112 @@ async function loadInitialWorkspaceFiles(rootDir: string, maxFiles = 2000, maxFi
 
   await walk(rootDir);
   return initialFiles;
+}
+
+/** 本地物理工作区交付成果快照元数据（用于零内存开销快速识别新增/变更产物） */
+export type LocalArtifactMetadata = {
+  mtimeMs: number;
+  size: number;
+};
+export type LocalArtifactMetadataSnapshot = Record<string, LocalArtifactMetadata>;
+
+/**
+ * 快速扫描本地物理工作区中符合用户交付成果白名单的文件元数据。
+ * 注意：严禁在此处读取文件内容字节流，仅对符合 isAllowedArtifactFile 的交付文件记录 mtime 与 size，
+ * 彻底避免因工作区存在海量代码或 Python 依赖导致 Electron 主进程 I/O 卡死的问题。
+ */
+export async function captureLocalArtifactMetadataSnapshot(
+  rootDir: string,
+  maxFiles = 3000,
+): Promise<LocalArtifactMetadataSnapshot> {
+  const metadataMap: LocalArtifactMetadataSnapshot = {};
+  const ignoredDirs = new Set(['node_modules', '.git', 'out', 'dist', '.vite', '.tmp-tests', 'userData', 'brain', STCLAW_DIRNAME, '.culclaw', SYSTEM_SKILL_CACHE_DIRNAME]);
+
+  async function walk(dir: string) {
+    if (Object.keys(metadataMap).length >= maxFiles) return;
+    try {
+      const entries = await readdir(dir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (Object.keys(metadataMap).length >= maxFiles) break;
+        const fullPath = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          // 遇到运行时环境目录、隐藏目录直接跳过，绝不递归
+          if (
+            ((!ignoredDirs.has(entry.name) && !isRuntimeEnvironmentDirectory(entry.name) && !entry.name.startsWith('.'))
+              || entry.name === '.stclaw-inputs')
+          ) {
+            await walk(fullPath);
+          }
+        } else if (entry.isFile()) {
+          const relative = path.relative(rootDir, fullPath).replace(/\\/g, '/');
+          // 核心过滤：若非允许的用户交付成果白名单后缀（如 .py, .js, .ts 等代码文件），直接跳过，不进行 stat
+          if (!isAllowedArtifactFile(relative)) {
+            continue;
+          }
+          try {
+            const fileStat = await stat(fullPath);
+            metadataMap[relative] = {
+              mtimeMs: fileStat.mtimeMs,
+              size: fileStat.size,
+            };
+          } catch {
+            // 忽略访问失败的单文件
+          }
+        }
+      }
+    } catch {
+      // 忽略读取失败的目录
+    }
+  }
+
+  await walk(rootDir);
+  return metadataMap;
+}
+
+/**
+ * 登记 LocalShellBackend 本轮新增或修改的用户成果。
+ * LocalShellBackend 直接写入物理工作区，不经过 Docker 的导出流程，
+ * 采用轻量元数据（mtime + size）比对补齐任务产物索引，完全避免读取文件内容造成卡死。
+ */
+async function recordLocalWorkspaceOutputs(
+  rootDir: string,
+  baselineMetadata: LocalArtifactMetadataSnapshot,
+  appService: AppService,
+  taskId: string,
+  workspaceId?: string,
+): Promise<string[]> {
+  const recordedPaths: string[] = [];
+  // 兼容测试替身或旧版服务实现；缺少索引接口时仍保留文件本身，不阻断 Agent。
+  if (typeof appService.recordTaskArtifact !== 'function') return recordedPaths;
+
+  let currentMetadata: LocalArtifactMetadataSnapshot;
+  try {
+    currentMetadata = await captureLocalArtifactMetadataSnapshot(rootDir);
+  } catch (error) {
+    console.warn('[DeepAgentBackend] 获取本地工作区执行后轻量快照失败:', error);
+    return recordedPaths;
+  }
+
+  for (const [relativePath, currentMeta] of Object.entries(currentMetadata)) {
+    if (!isAllowedArtifactFile(relativePath)) continue;
+
+    const baselineMeta = baselineMetadata ? baselineMetadata[relativePath] : undefined;
+    // 如果基线中存在且修改时间和文件大小均一致，说明本轮未发生改动
+    if (baselineMeta && baselineMeta.mtimeMs === currentMeta.mtimeMs && baselineMeta.size === currentMeta.size) {
+      continue;
+    }
+
+    const targetPath = resolveWorkspaceArtifactPath(rootDir, relativePath);
+    if (!targetPath || !existsSync(targetPath)) continue;
+    try {
+      await appService.recordTaskArtifact(taskId, targetPath, workspaceId);
+      recordedPaths.push(targetPath);
+    } catch (error) {
+      // 文件已经落盘；索引失败不应覆盖本轮 Agent 的执行结果。
+      console.warn('[DeepAgentBackend] 登记本地工作区成果失败:', { targetPath, error });
+    }
+  }
+  return recordedPaths;
 }
 
 /**
@@ -916,7 +1316,11 @@ async function mirrorSkillIntoBackend(backendRootDir: string, sourceSkillDir: st
 
     if (needsCopy) {
       await mkdir(cacheRoot, { recursive: true });
-      await cp(sourceSkillDir, cacheDir, { recursive: true });
+      await cp(sourceSkillDir, cacheDir, {
+        recursive: true,
+        // Skill 只需要说明、脚本和资产；不能把本地虚拟环境或依赖镜像进工作区缓存。
+        filter: sourcePath => sourcePath === sourceSkillDir || !isRuntimeEnvironmentDirectory(path.basename(sourcePath)),
+      });
     }
 
     return cacheDir;
@@ -1321,7 +1725,7 @@ export class DeepAgentExecutor implements AgentExecutor {
     const backendRootDir = primaryWorkspace?.path ?? process.cwd();
     const workspaceName = primaryWorkspace?.name ?? path.basename(path.resolve(backendRootDir));
     const workspaceId = primaryWorkspace?.id;
-    const { backend, isSandbox, initialFiles, disposeBackend, releaseSandbox, restoreBackend } = await this.createBackend(
+    const { backend, isSandbox, initialFiles, localArtifactBaseline, disposeBackend, releaseSandbox, restoreBackend } = await this.createBackend(
       context,
       backendRootDir,
       workspaceName,
@@ -1334,6 +1738,26 @@ export class DeepAgentExecutor implements AgentExecutor {
       : initialFiles;
     // 正常完成时必须先将沙箱产物落盘，再向用户提交“已完成”消息，避免回复先于文件出现。
     let sandboxOutputsExported = false;
+    let localOutputsRecorded = false;
+    let localExportedPaths: string[] = [];
+    const runtimeAvailability = await inspectRuntimeAvailability(backend);
+    const pythonExecutableGuidance = runtimeAvailability.pythonPath
+      ? `检测到当前电脑全局 Python 真实路径为：\`${runtimeAvailability.pythonPath}\`（已具备常用依赖）。执行 Python 脚本时必须优先直接调用该完整绝对路径（例如在命令行中使用 \`"${runtimeAvailability.pythonPath}" 脚本路径.py\`），严禁执行 py/python install、严禁重复下载或在任务工作区创建 Python 运行环境。`
+      : '当前电脑未检测到可用 Python。若任务需要 Python，请向用户提示或按全局规范安装，严禁在任务工作区内创建环境或下载运行时。';
+    const nodeExecutableGuidance = runtimeAvailability.nodePath
+      ? `检测到当前电脑全局 Node 真实路径为：\`${runtimeAvailability.nodePath}\`。执行 Node 脚本时必须优先直接调用该完整绝对路径，严禁在任务工作区重新安装 Node 运行时。`
+      : '当前电脑未检测到可用 Node。若任务需要 Node，请向用户提示或按全局规范安装，严禁在任务工作区内创建环境。';
+
+    const runtimeEnvironmentConstraint = [
+      '【Python / Node 运行环境规则（自适应系统全局环境，必须严格遵守）】：',
+      `执行器预检结果：Python ${runtimeAvailability.pythonAvailable ? '全局可用' : '不可用'}；Node ${runtimeAvailability.nodeAvailable ? '全局可用' : '不可用'}。`,
+      `1. 【Python 路径】：${pythonExecutableGuidance}`,
+      `2. 【Node 路径】：${nodeExecutableGuidance}`,
+      '3. 严禁在任务工作区内创建任何 Python 虚拟环境（如 venv、.venv、virtualenv 等目录）或生成环境相关配置文件。',
+      '4. 严禁使用 pip --target/--prefix/--root 等参数将依赖包装入任务工作区。',
+      '5. 若运行脚本提示缺少 Python 第三方依赖包（例如 ModuleNotFoundError），严禁在工作区自建虚拟环境或执行 py install，应使用系统全局 pip 安装（如 pip install <包名>），或在最终回复中明确提示用户在系统环境中安装对应依赖。',
+      '6. 执行器已在后端配置命令拦截守卫，凡尝试在工作区创建虚拟环境或执行 py install 的命令均会被系统直接拒绝。',
+    ].join('\n');
 
     const fileExecutionConstraintPrompt = isSandbox
       ? [
@@ -1348,8 +1772,10 @@ export class DeepAgentExecutor implements AgentExecutor {
         `7. 工具调用仍只使用 Docker 虚拟路径或相对路径（如 deliverables/report.md）；在回复中说明产物时，仅需指出相对路径或成果名称。严禁自行凭空断言文件已保存到宿主机绝对物理路径，应用在运行完成并成功回传后会自动为用户展示已同步的本地绝对路径。`,
       ].join('\n')
       : [
+        '【本地工作区文件规范】：',
+        '1. 当前运行直接绑定任务的本地工作区。文件工具统一使用虚拟路径（如 /deliverables/report.md），不要传入宿主机绝对路径；Shell 当前目录已是该工作区。',
         '2. 严禁在未真正发起工具调用生成物理文件的情况下，口头虚构或声称“文件已成功生成”。',
-        '3. 只有在工具成功写入并确认物理文件存在后，方可在最终回复中告知用户文件路径。',
+        '3. 只有在工具成功写入并确认物理文件存在后，方可在最终回复中告知用户文件路径（在回复中可指出 deliverables/... 相对路径或成果名称，系统在呈现给用户时会自动转换为宿主机完整绝对物理路径）。',
       ].join('\n');
     const fileWriteCompletionConstraint = fileWriteRequired
       ? [
@@ -1420,7 +1846,7 @@ export class DeepAgentExecutor implements AgentExecutor {
         '5. 已保存的凭证会在后续 Docker 技能命令中自动加载；不得在工作区、生成文件、回复内容或日志中写入凭证。',
       ].join('\n');
 
-      let finalSystemPrompt = `${systemPrompt}\n\n${fileExecutionConstraintPrompt}\n\n${fileWriteCompletionConstraint}\n\n${videoGenerationCompletionConstraint}\n\n${skillConfigurationConstraintPrompt}\n\n${delegationConstraintPrompt}`;
+      let finalSystemPrompt = `${systemPrompt}\n\n${fileExecutionConstraintPrompt}\n\n${runtimeEnvironmentConstraint}\n\n${fileWriteCompletionConstraint}\n\n${videoGenerationCompletionConstraint}\n\n${skillConfigurationConstraintPrompt}\n\n${delegationConstraintPrompt}`;
       if (hasSubagents && activeExpertTeam) {
         finalSystemPrompt = [
           `你当前以专家团队 ${activeExpertTeam.name} Leader 的身份调度工作。`,
@@ -1438,6 +1864,7 @@ export class DeepAgentExecutor implements AgentExecutor {
           '---',
           systemPrompt,
           fileExecutionConstraintPrompt,
+          runtimeEnvironmentConstraint,
           fileWriteCompletionConstraint,
           videoGenerationCompletionConstraint,
           skillConfigurationConstraintPrompt,
@@ -1452,6 +1879,7 @@ export class DeepAgentExecutor implements AgentExecutor {
           '---',
           systemPrompt,
           fileExecutionConstraintPrompt,
+          runtimeEnvironmentConstraint,
           fileWriteCompletionConstraint,
           videoGenerationCompletionConstraint,
           skillConfigurationConstraintPrompt,
@@ -1742,13 +2170,15 @@ export class DeepAgentExecutor implements AgentExecutor {
                 : `stream-${source}-${streamSegment}`;
               const nextRawText = `${rawAccumulatedMessagesMap.get(msgId) ?? ''}${tokenText}`;
               rawAccumulatedMessagesMap.set(msgId, nextRawText);
-              const nextText = isSandbox && isDockerSandboxBackend(backend)
-                ? normalizeSandboxOutputPaths(
-                  stripThinkingContent(nextRawText),
-                  backendRootDir,
-                  backend.getContainerWorkspaceRoot(),
-                )
-                : stripThinkingContent(nextRawText);
+              const containerRoot = isSandbox && isDockerSandboxBackend(backend)
+                ? backend.getContainerWorkspaceRoot()
+                : undefined;
+              // 无论沙箱还是本地工作区，均将输出中的虚拟路径及 deliverables/... 相对路径实时转换为宿主机真实绝对路径
+              const nextText = normalizeSandboxOutputPaths(
+                stripThinkingContent(nextRawText),
+                backendRootDir,
+                containerRoot,
+              );
               accumulatedMessagesMap.set(msgId, nextText);
               const previousStreamMetadata = streamedMessageMetadataById.get(msgId);
               streamedMessageMetadataById.set(msgId, {
@@ -1887,6 +2317,12 @@ export class DeepAgentExecutor implements AgentExecutor {
         ].join('\n\n')
         : finalMessage;
 
+      // 无论沙箱还是本地模式，均确保最终完成消息中的虚拟路径与 deliverables/... 相对路径转换为本地宿主机真实绝对路径
+      const containerWorkspaceRoot = isSandbox && isDockerSandboxBackend(backend)
+        ? backend.getContainerWorkspaceRoot()
+        : undefined;
+      completedMessage = normalizeSandboxOutputPaths(completedMessage, backendRootDir, containerWorkspaceRoot);
+
       await this.appService.appendRuntimeEvent(context.run.id, 'run_status', {
         status: 'running',
         currentNode: 'stream_completed',
@@ -1897,8 +2333,9 @@ export class DeepAgentExecutor implements AgentExecutor {
         .filter(([messageId, messageContent]) => messageId !== finalStreamMessageId && messageContent.trim().length > 0)
         .map(([messageId, messageContent]) => {
           const streamMetadata = streamedMessageMetadataById.get(messageId);
+          const normalizedContent = normalizeSandboxOutputPaths(messageContent, backendRootDir, containerWorkspaceRoot);
           return {
-            content: messageContent,
+            content: normalizedContent,
             createdAt: streamMetadata?.createdAt ?? new Date().toISOString(),
             metadata: {
               ...assistantMetadata,
@@ -1919,6 +2356,26 @@ export class DeepAgentExecutor implements AgentExecutor {
         final: true,
         ...(finalStreamMessageId ? { streamEventId: `msg-${finalStreamMessageId}` } : {}),
       };
+
+      // LocalShellBackend 已直接写入宿主机；在生成最终答复前采用轻量元数据比对登记成果，确保侧边栏状态一致且杜绝卡死。
+      if (!isSandbox) {
+        localExportedPaths = await recordLocalWorkspaceOutputs(
+          backendRootDir,
+          localArtifactBaseline ?? {},
+          this.appService,
+          context.task.id,
+          workspaceId,
+        );
+        localOutputsRecorded = true;
+        // 若在正文中尚未包含该产物绝对路径，则向回复末尾清晰追加，确保用户与前端明确知晓完整物理保存路径
+        const unmentionedLocalOutputs = localExportedPaths.filter(filePath => !completedMessage.includes(filePath));
+        if (unmentionedLocalOutputs.length > 0) {
+          completedMessage = [
+            completedMessage,
+            `已生成到本地工作区：\n${unmentionedLocalOutputs.map(filePath => `- \`${filePath}\``).join('\n')}`,
+          ].join('\n\n');
+        }
+      }
 
       if (isSandbox && isDockerSandboxBackend(backend)) {
         const { exportedPaths, conflicts } = await exportSandboxOutputsToWorkspace(
@@ -1996,6 +2453,16 @@ export class DeepAgentExecutor implements AgentExecutor {
       // 释放运行级沙箱前回收产物；异常、中止和审批挂起时已生成的文件也不会丢失。
       if (isSandbox && isDockerSandboxBackend(backend) && !sandboxOutputsExported) {
         await exportSandboxOutputsToWorkspace(backend, backendRootDir, sandboxOutputBaseline, this.appService, context.task.id, workspaceId);
+      }
+      if (!isSandbox && !localOutputsRecorded) {
+        await recordLocalWorkspaceOutputs(
+          backendRootDir,
+          localArtifactBaseline ?? {},
+          this.appService,
+          context.task.id,
+          workspaceId,
+        );
+        localOutputsRecorded = true;
       }
 
       // 恢复共享后端上本轮临时安装的权限钩子。
@@ -2214,6 +2681,7 @@ export class DeepAgentExecutor implements AgentExecutor {
         rootDir,
         virtualMode: true,
       });
+      const restoreRuntimeProvisioningGuard = installWorkspaceRuntimeProvisioningGuard(backend);
       console.debug('[DeepAgentBackend] 创建完全访问权限后端 LocalShellBackend', {
         runId: context.run.id,
         taskId: context.task.id,
@@ -2236,9 +2704,10 @@ export class DeepAgentExecutor implements AgentExecutor {
         backend,
         isSandbox: false,
         initialFiles: {} as WorkspaceFileSnapshot,
+        localArtifactBaseline: await captureLocalArtifactMetadataSnapshot(rootDir),
         disposeBackend: true,
         releaseSandbox: undefined,
-        restoreBackend: undefined,
+        restoreBackend: restoreRuntimeProvisioningGuard,
       };
     }
 
@@ -2254,6 +2723,7 @@ export class DeepAgentExecutor implements AgentExecutor {
       maxConcurrentTasks,
     );
     const { backend } = sandboxLease;
+    const restoreRuntimeProvisioningGuard = installWorkspaceRuntimeProvisioningGuard(backend);
     const initialFiles = await loadInitialWorkspaceFiles(rootDir);
     const initialFileUploads: Array<[string, Uint8Array]> = [
       ...Object.entries(initialFiles),
@@ -2269,6 +2739,7 @@ export class DeepAgentExecutor implements AgentExecutor {
         throw new Error('本地 Docker 沙箱初始化文件上传失败：' + failedUploads.map(item => item.path).join(', '));
       }
     } catch (error) {
+      restoreRuntimeProvisioningGuard();
       await sandboxLease.release();
       throw error;
     }
@@ -2297,11 +2768,13 @@ export class DeepAgentExecutor implements AgentExecutor {
       backend,
       isSandbox: true,
       initialFiles,
+      localArtifactBaseline: undefined,
       disposeBackend: false,
       releaseSandbox: sandboxLease.release,
       restoreBackend: () => {
         backend.write = originalWrite;
         backend.edit = originalEdit;
+        restoreRuntimeProvisioningGuard();
       },
     };
   }

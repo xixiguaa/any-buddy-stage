@@ -8,7 +8,9 @@ export function createDefaultSettings(): AppSettings {
     jinaApiKey: undefined,
     tavilyApiKey: undefined,
     maxConcurrentRuns: 2,
-    sandboxEnabled: true,
+    // 默认设置为完全访问权限，不开启 Docker 沙箱
+    sandboxEnabled: false,
+    defaultPermissionMode: 'full_access',
   };
 }
 

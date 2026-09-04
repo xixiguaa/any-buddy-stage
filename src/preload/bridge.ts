@@ -16,6 +16,7 @@ import type {
   Message,
   TaskRuntimePayload,
   Task,
+  TaskAttachment,
   TaskDraft,
   TaskFilter,
   TaskSummary,
@@ -61,6 +62,8 @@ const stclawApi: StclawApi = {
     pickFolder: () => invoke<string | null>(IPC_CHANNELS.workspacesPickFolder),
     // 调起主进程原生的图片选择对话框
     pickImages: () => invoke<string[] | null>(IPC_CHANNELS.workspacesPickImages),
+    // 调起主进程原生的任意文件选择框，只返回文件元数据与本地源路径
+    pickFiles: () => invoke<TaskAttachment[] | null>(IPC_CHANNELS.workspacesPickFiles),
     remove: workspaceId => invoke<void>(IPC_CHANNELS.workspacesRemove, workspaceId),
     openFolder: workspaceId => invoke<void>(IPC_CHANNELS.workspacesOpenFolder, workspaceId),
     listTasks: (workspaceId, filter) => invoke<TaskSummary[]>(IPC_CHANNELS.workspacesListTasks, workspaceId, filter),

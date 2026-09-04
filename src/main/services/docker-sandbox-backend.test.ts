@@ -3,14 +3,30 @@ import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import {
   isAllowedArtifactFile,
+  isRuntimeEnvironmentDirectory,
   DockerSandboxBackend,
   resolveContainerWorkspacePath,
   resolveDockerWorkspaceDirectoryName,
+  isDockerUnavailableError,
 } from './docker-sandbox-backend.js';
 
 test('artifact export only allows user delivery formats', () => {
   assert.equal(isAllowedArtifactFile('node_modules/example/package.json'), false);
   assert.equal(isAllowedArtifactFile('nested/node_modules/example/report.pdf'), false);
+  assert.equal(isRuntimeEnvironmentDirectory('venv'), true);
+  assert.equal(isRuntimeEnvironmentDirectory('.venv'), true);
+  assert.equal(isRuntimeEnvironmentDirectory('python_env'), true);
+  assert.equal(isRuntimeEnvironmentDirectory('env311'), true);
+  assert.equal(isRuntimeEnvironmentDirectory('my_env'), true);
+  assert.equal(isRuntimeEnvironmentDirectory('Lib'), true);
+  assert.equal(isRuntimeEnvironmentDirectory('Scripts'), true);
+  assert.equal(isRuntimeEnvironmentDirectory('Python'), true);
+  assert.equal(isRuntimeEnvironmentDirectory('pythoncore-3.14-64'), true);
+  assert.equal(isAllowedArtifactFile('venv/Lib/site-packages/README.md'), false);
+  assert.equal(isAllowedArtifactFile('Python/LICENSE.txt'), false);
+  assert.equal(isAllowedArtifactFile('Python/pythoncore-3.14-64/Doc/guide.md'), false);
+  assert.equal(isAllowedArtifactFile('Python/_cache/last_welcome.txt'), false);
+  assert.equal(isAllowedArtifactFile('python_env/notes.txt'), false);
   assert.equal(isAllowedArtifactFile('package.json'), false);
   assert.equal(isAllowedArtifactFile('package-lock.json'), false);
   assert.equal(isAllowedArtifactFile('pnpm-lock.yaml'), false);
@@ -543,4 +559,27 @@ test('global sandbox leases share one backend and execute serially', async () =>
     backendClass.globalSandboxEntry = undefined;
     backendClass.pendingGlobalSandboxClose = undefined;
   }
+});
+
+test('isDockerUnavailableError 正确识别各类 Docker 未启动或未安装的错误信息', () => {
+  // Windows 管道未找到或未启动
+  assert.equal(isDockerUnavailableError('open //./pipe/docker_engine: The system cannot find the file specified.'), true);
+  assert.equal(isDockerUnavailableError('open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified.'), true);
+  assert.equal(isDockerUnavailableError('In the default daemon configuration on Windows, the docker client must be run with elevated privileges to connect'), true);
+
+  // Linux/macOS 守护进程套接字
+  assert.equal(isDockerUnavailableError('Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?'), true);
+  assert.equal(isDockerUnavailableError('dial unix /var/run/docker.sock: connect: no such file or directory'), true);
+  assert.equal(isDockerUnavailableError('dial unix /var/run/docker.sock: connect: connection refused'), true);
+
+  // 通用 daemon 未运行及命令未找到
+  assert.equal(isDockerUnavailableError('failed to connect to the docker API'), true);
+  assert.equal(isDockerUnavailableError('error during connect: daemon is not running'), true);
+  assert.equal(isDockerUnavailableError(new Error('spawn docker ENOENT')), true);
+
+  // 正常运行或普通业务错误不应误判
+  assert.equal(isDockerUnavailableError('file not found in container'), false);
+  assert.equal(isDockerUnavailableError('syntax error in script'), false);
+  assert.equal(isDockerUnavailableError(null), false);
+  assert.equal(isDockerUnavailableError(undefined), false);
 });

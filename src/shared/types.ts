@@ -8,6 +8,24 @@ export type MessageRole = 'user' | 'assistant' | 'system' | 'tool'
 export type ModelProvider = 'builtin' | 'openai_compatible' | 'custom'
 export type ModelApiMode = 'auto' | 'responses' | 'chat_completions'
 
+/**
+ * 用户从本机选择的附件描述。
+ * sourcePath 只用于主进程校验与暂存，不应直接拼入模型提示词。
+ */
+export type TaskAttachment = {
+  id: string
+  name: string
+  size: number
+  mimeType: string
+  extension?: string
+  sourcePath: string
+}
+
+/** 消息中持久化的附件引用，agentPath 是 Agent 后端可访问的虚拟路径。 */
+export type MessageAttachment = Omit<TaskAttachment, 'sourcePath'> & {
+  agentPath: string
+}
+
 export type ExpertPreset = {
   id: string
   name: string
@@ -107,6 +125,8 @@ export type TaskDraft = {
   selectedExpertTeamId?: string
   /** 任务输入框草稿中暂存的图片列表 (base64 或路径) */
   attachedImages?: string[]
+  /** 任务输入框草稿中暂存的普通文件附件描述 */
+  attachments?: TaskAttachment[]
   updatedAt: string
 }
 
@@ -201,6 +221,8 @@ export type AppSettings = {
   maxConcurrentRuns: number
   defaultWorkspaceId?: string
   sandboxEnabled?: boolean
+  /** 全局默认权限模式：'full_access' (完全访问权限，走本地 Shell) 或 'default'/'read_write' (沙箱权限，走 Docker) */
+  defaultPermissionMode?: PermissionMode
   wechatWebhook?: string
   wechatSecret?: string
   dingtalkWebhook?: string

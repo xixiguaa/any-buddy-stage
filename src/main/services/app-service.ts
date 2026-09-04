@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { shell, dialog } from 'electron'
 import { existsSync, readFileSync, mkdirSync, readdirSync } from 'node:fs'
-import { readFile, writeFile, mkdir } from 'node:fs/promises'
+import { copyFile, readFile, rm, stat, writeFile, mkdir } from 'node:fs/promises'
 import path, { join } from 'node:path'
 import os from 'node:os'
 import { AppEventBus } from '../runtime/event-bus.js'
@@ -34,6 +34,8 @@ import type {
   Workspace,
   WorkspaceSummary,
   ModelConfig,
+  MessageAttachment,
+  TaskAttachment,
   TaskArtifactRecord,
 } from '../../shared/types.js'
 import { createId, nowIso } from '../../shared/utils.js'
@@ -44,6 +46,49 @@ import { WORKSPACE_DIR_NAME, CONFIG_DIR_NAME } from '../../shared/constants.js'
 const activeRunStatuses: AgentRun['status'][] = ['queued', 'running', 'paused', 'waiting_approval']
 const activeTaskStatuses: Task['status'][] = ['queued', 'running', 'paused', 'waiting_approval']
 const terminalRunStatuses: AgentRun['status'][] = ['completed', 'failed', 'cancelled']
+
+/** 用户附件在任务工作区内的隐藏暂存目录，Agent 通过虚拟路径读取。 */
+export const TASK_ATTACHMENT_DIRECTORY = '.stclaw-inputs'
+/** 附件单文件大小上限，避免误选超大媒体文件拖垮消息与沙箱同步。 */
+const MAX_TASK_ATTACHMENT_SIZE = 50 * 1024 * 1024
+
+const MIME_TYPES_BY_EXTENSION: Record<string, string> = {
+  txt: 'text/plain',
+  md: 'text/markdown',
+  markdown: 'text/markdown',
+  json: 'application/json',
+  js: 'text/javascript',
+  ts: 'text/typescript',
+  jsx: 'text/jsx',
+  tsx: 'text/tsx',
+  html: 'text/html',
+  css: 'text/css',
+  csv: 'text/csv',
+  pdf: 'application/pdf',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  zip: 'application/zip',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  svg: 'image/svg+xml',
+}
+
+function inferAttachmentMimeType(filePath: string) {
+  const extension = path.extname(filePath).toLowerCase().replace(/^\./, '')
+  return MIME_TYPES_BY_EXTENSION[extension] ?? 'application/octet-stream'
+}
+
+function normalizeAttachmentFileName(fileName: string, fallback: string) {
+  const normalized = fileName.replace(/[\\/\0]/g, '_').trim()
+  return normalized || fallback
+}
 
 function isTerminalRunStatus(status: AgentRun['status']) {
   return terminalRunStatuses.includes(status)
@@ -671,11 +716,14 @@ export class AppService {
           mkdirSync(workspacePath, { recursive: true })
         }
 
+        // 默认设置为完全访问权限
+        const resolvedPermissionMode = input.permissionMode || state.settings?.defaultPermissionMode || 'full_access'
+
         const newWorkspace: Workspace = {
           id: createId('workspace'),
           name: folderName,
           path: workspacePath,
-          defaultPermissionMode: taskPermissionToWorkspaceAccess(input.permissionMode),
+          defaultPermissionMode: taskPermissionToWorkspaceAccess(resolvedPermissionMode),
           isArchived: false,
           createdAt: now,
           updatedAt: now,
@@ -686,6 +734,9 @@ export class AppService {
         primaryWorkspaceId = newWorkspace.id
       }
 
+      // 默认设置为完全访问权限
+      const resolvedPermissionMode = input.permissionMode || state.settings?.defaultPermissionMode || 'full_access'
+
       const task: Task = {
         id: createId('task'),
         title: input.title,
@@ -695,7 +746,7 @@ export class AppService {
         activeExpertId: input.activeExpertId ?? input.expertIds[0],
         activeExpertTeamId: input.activeExpertTeamId,
         primaryWorkspaceId,
-        permissionMode: input.permissionMode,
+        permissionMode: resolvedPermissionMode,
         connectorIds: input.connectorIds,
         skillIds: input.skillIds,
         status: 'idle',
@@ -710,7 +761,7 @@ export class AppService {
         taskId: task.id,
         workspaceId: primaryWorkspaceId,
         role: 'primary',
-        accessMode: taskPermissionToWorkspaceAccess(input.permissionMode),
+        accessMode: taskPermissionToWorkspaceAccess(resolvedPermissionMode),
         addedAt: now,
       })
 
@@ -1030,19 +1081,93 @@ ${initialPrompt.slice(0, 1000)}
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
   }
 
+  /**
+   * 将渲染层提供的本地附件复制到任务工作区的隐藏输入目录。
+   * Agent 只接触返回的虚拟路径，不接触用户机器上的原始绝对路径。
+   */
+  private async stageMessageAttachments(
+    taskId: string,
+    messageId: string,
+    attachments: TaskAttachment[],
+  ): Promise<MessageAttachment[]> {
+    const primaryWorkspace = this.listTaskWorkspaces(taskId).find(item => item.role === 'primary')?.workspace
+    if (!primaryWorkspace?.path) {
+      throw new Error('当前任务没有可用的主工作空间，无法暂存附件。')
+    }
+
+    const attachmentRoot = join(primaryWorkspace.path, TASK_ATTACHMENT_DIRECTORY, messageId)
+    const staged: MessageAttachment[] = []
+
+    try {
+      await mkdir(attachmentRoot, { recursive: true })
+      for (const attachment of attachments) {
+        if (!attachment || typeof attachment.sourcePath !== 'string' || !attachment.sourcePath.trim()) {
+          throw new Error('附件缺少有效的本地文件路径。')
+        }
+
+        const sourcePath = path.resolve(attachment.sourcePath)
+        const sourceStat = await stat(sourcePath)
+        if (!sourceStat.isFile()) {
+          throw new Error(`附件不是普通文件：${attachment.name || sourcePath}`)
+        }
+        if (sourceStat.size > MAX_TASK_ATTACHMENT_SIZE) {
+          throw new Error(`文件过大，单个附件不能超过 50 MB：${attachment.name || path.basename(sourcePath)}`)
+        }
+
+        const attachmentId = String(attachment.id || createId('attachment'))
+          .replace(/[^a-zA-Z0-9_-]/g, '-')
+        const fileName = normalizeAttachmentFileName(attachment.name || path.basename(sourcePath), 'attachment')
+        const stagedName = `${attachmentId}-${fileName}`
+        const stagedPath = join(attachmentRoot, stagedName)
+        await copyFile(sourcePath, stagedPath)
+
+        staged.push({
+          id: attachment.id || attachmentId,
+          name: fileName,
+          size: sourceStat.size,
+          mimeType: attachment.mimeType || inferAttachmentMimeType(sourcePath),
+          extension: attachment.extension || path.extname(fileName).toLowerCase().replace(/^\./, '') || undefined,
+          agentPath: `/${TASK_ATTACHMENT_DIRECTORY}/${messageId}/${stagedName}`.replace(/\\/g, '/'),
+        })
+      }
+      return staged
+    } catch (error) {
+      // 消息创建失败时清理本轮临时目录，避免留下半套附件。
+      await rm(attachmentRoot, { recursive: true, force: true }).catch(() => undefined)
+      throw error
+    }
+  }
+
+  /** 将带 sourcePath 的渲染层消息元数据转换为可供 Agent 使用的附件引用。 */
+  private async prepareMessageMetadata(taskId: string, messageId: string, metadata?: Record<string, unknown>) {
+    if (!metadata || !Array.isArray(metadata.attachments) || metadata.attachments.length === 0) {
+      return metadata
+    }
+
+    const inputAttachments = metadata.attachments as TaskAttachment[]
+    const attachments = await this.stageMessageAttachments(taskId, messageId, inputAttachments)
+    return {
+      ...metadata,
+      attachments,
+    }
+  }
+
   /** 创建新的对话消息并向任务追加引用 */
   async createMessage(taskId: string, input: CreateMessageInput): Promise<Message> {
     const isFirstUserMessage = (input.role === 'user' || !input.role) &&
       this.snapshot.messages.filter(m => m.taskId === taskId && m.role === 'user').length === 0
 
+    const messageId = createId('message')
+    const preparedMetadata = await this.prepareMessageMetadata(taskId, messageId, input.metadata)
+
     const message = await this.mutate(state => {
       const msg: Message = {
-        id: createId('message'),
+        id: messageId,
         taskId,
         role: input.role ?? 'user',
         content: input.content,
         workspaceId: input.workspaceId,
-        metadata: input.metadata,
+        metadata: preparedMetadata,
         createdAt: nowIso(),
       }
       state.messages.push(msg)
@@ -1085,6 +1210,7 @@ ${initialPrompt.slice(0, 1000)}
         selectedExpertIds: draft.selectedExpertIds ?? [],
         selectedExpertId: draft.selectedExpertId ?? draft.selectedExpertIds?.[0],
         selectedExpertTeamId: draft.selectedExpertTeamId,
+        attachments: draft.attachments ?? [],
         updatedAt: draft.updatedAt ?? nowIso(),
       }
       const index = state.drafts.findIndex(item => item.taskId === taskId)
@@ -1255,6 +1381,39 @@ ${initialPrompt.slice(0, 1000)}
       return null
     }
     return result.filePaths
+  }
+
+  /** 调起原生系统弹窗选择任意本地文件，并返回供渲染层展示的轻量元数据。 */
+  async pickFiles(): Promise<TaskAttachment[] | null> {
+    const result = await dialog.showOpenDialog({
+      properties: ['openFile', 'multiSelections'],
+    })
+    if (result.canceled || result.filePaths.length === 0) {
+      return null
+    }
+
+    const attachments: TaskAttachment[] = []
+    for (const filePath of result.filePaths) {
+      const fileStat = await stat(filePath)
+      if (!fileStat.isFile()) {
+        continue
+      }
+      if (fileStat.size > MAX_TASK_ATTACHMENT_SIZE) {
+        throw new Error(`文件过大，单个附件不能超过 50 MB：${path.basename(filePath)}`)
+      }
+
+      const extension = path.extname(filePath).toLowerCase().replace(/^\./, '')
+      attachments.push({
+        id: createId('attachment'),
+        name: path.basename(filePath),
+        size: fileStat.size,
+        mimeType: inferAttachmentMimeType(filePath),
+        extension: extension || undefined,
+        sourcePath: path.resolve(filePath),
+      })
+    }
+
+    return attachments.length > 0 ? attachments : null
   }
 
   /** 查询归属于指定工作区的任务列表 */

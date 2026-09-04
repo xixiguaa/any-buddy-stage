@@ -20,6 +20,7 @@ import type {
   TaskSummary,
   TaskWorkspaceContext,
   TaskWorkspace,
+  TaskAttachment,
   Workspace,
   WorkspaceSummary,
   UpdateTaskInput,
@@ -50,6 +51,7 @@ export type {
   TaskSummary,
   TaskWorkspaceContext,
   TaskWorkspace,
+  TaskAttachment,
   UpdateTaskInput,
   Workspace,
   WorkspaceSummary,
@@ -78,6 +80,7 @@ export const IPC_CHANNELS = {
   workspacesCreateFromPath: 'workspace:create-from-path',
   workspacesPickFolder: 'workspace:pick-folder',
   workspacesPickImages: 'workspace:pick-images',
+  workspacesPickFiles: 'workspace:pick-files',
   workspacesRemove: 'workspace:remove',
   workspacesOpenFolder: 'workspace:open-folder',
   workspacesListTasks: 'workspace:list-tasks',
@@ -141,6 +144,8 @@ export type StclawApi = {
     pickFolder(): Promise<IpcResult<string | null>>
     /** 弹出原生系统对话框选择多张图片文件 */
     pickImages(): Promise<IpcResult<string[] | null>>
+    /** 弹出原生系统对话框选择任意文件 */
+    pickFiles(): Promise<IpcResult<TaskAttachment[] | null>>
     remove(workspaceId: string): Promise<IpcResult<void>>
     openFolder(workspaceId: string): Promise<IpcResult<void>>
     listTasks(workspaceId: string, filter?: TaskFilter): Promise<IpcResult<TaskSummary[]>>

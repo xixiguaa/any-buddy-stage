@@ -4,10 +4,13 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  captureLocalArtifactMetadataSnapshot,
   captureSandboxArtifactSnapshot,
   DeepAgentExecutor,
   describeSkillConfigurationIssue,
   exportSandboxOutputsToWorkspace,
+  getWorkspaceRuntimeProvisioningBlockReason,
+  inspectRuntimeAvailability,
   isSuccessfulVideoGenerationResult,
   normalizeGatewayImageContent,
   normalizeSandboxOutputPaths,
@@ -35,6 +38,19 @@ test('不完整图片内容块降级为文本，避免发送网关不支持的 i
     { type: 'text', text: '[图片内容不可用，已忽略]' },
     { type: 'text', text: '保留文本' },
   ]);
+});
+
+test('拒绝在任务工作区创建或定向安装 Python 运行环境', () => {
+  assert.ok(getWorkspaceRuntimeProvisioningBlockReason('python -m venv venv'));
+  assert.ok(getWorkspaceRuntimeProvisioningBlockReason('uv venv .venv'));
+  assert.ok(getWorkspaceRuntimeProvisioningBlockReason('poetry env use python'));
+  assert.ok(getWorkspaceRuntimeProvisioningBlockReason('conda create -n myenv python=3.10'));
+  assert.ok(getWorkspaceRuntimeProvisioningBlockReason('pipenv install'));
+  assert.ok(getWorkspaceRuntimeProvisioningBlockReason('pip install pandas --target .python-packages'));
+  assert.ok(getWorkspaceRuntimeProvisioningBlockReason('py install 3.14'));
+  assert.ok(getWorkspaceRuntimeProvisioningBlockReason('python install'));
+  assert.equal(getWorkspaceRuntimeProvisioningBlockReason('python --version'), null);
+  assert.equal(getWorkspaceRuntimeProvisioningBlockReason('pip install pandas'), null);
 });
 
 test('video generation requires a selected video skill and an execution intent', () => {
@@ -197,6 +213,29 @@ test('Docker 产物路径会映射为真实本地工作区路径', () => {
   assert.equal(
     normalizeSandboxOutputPaths('旧路径：/workspace/deliverables/xxxx.docx', workspacePath),
     `旧路径：${localPath}`,
+  );
+});
+
+test('文本中的 deliverables 相对产物路径会映射为真实本地工作区绝对路径', () => {
+  const workspacePath = path.join(os.tmpdir(), 'stclaw-workspace', '2026-08-11 16-56-15');
+  const expectedPath = path.join(path.resolve(workspacePath), 'deliverables', '武松打虎剧本.docx');
+
+  // 测试普通文本中的相对路径
+  assert.equal(
+    normalizeSandboxOutputPaths('武松打虎剧本已生成，保存在 deliverables/武松打虎剧本.docx，请查收。', workspacePath),
+    `武松打虎剧本已生成，保存在 ${expectedPath}，请查收。`,
+  );
+
+  // 测试反引号包裹的相对路径
+  assert.equal(
+    normalizeSandboxOutputPaths('产物文件：`deliverables/武松打虎剧本.docx`', workspacePath),
+    `产物文件：\`${expectedPath}\``,
+  );
+
+  // 测试虚拟根相对路径与当前目录相对路径（如 /deliverables/... 与 ./deliverables/...）
+  assert.equal(
+    normalizeSandboxOutputPaths('已输出至 /deliverables/武松打虎剧本.docx 与 ./deliverables/武松打虎剧本.docx', workspacePath),
+    `已输出至 ${expectedPath} 与 ${expectedPath}`,
   );
 });
 
@@ -376,5 +415,101 @@ test('requiresFileWrite 准确识别文件生成意图与排除 Plan 确认/纯�
     true,
     'Plan 模式下原始需求要求生成文件时，确认方案后应正确识别为需要写入文件',
   );
+});
+
+test('captureLocalArtifactMetadataSnapshot 仅索引成果白名单且跳过代码与运行时环境目录', async () => {
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'stclaw-artifact-test-'));
+  try {
+    // 创建成果文件
+    await mkdir(path.join(tempDir, 'deliverables'), { recursive: true });
+    await writeFile(path.join(tempDir, 'deliverables', 'report.docx'), 'docx content');
+    await writeFile(path.join(tempDir, 'summary.md'), '# summary');
+
+    // 创建普通代码文件（不应被索引）
+    await writeFile(path.join(tempDir, 'main.ts'), 'console.log("hello");');
+    await writeFile(path.join(tempDir, 'test.py'), 'print("hello")');
+    await writeFile(path.join(tempDir, 'config.json'), '{}');
+
+    // 创建运行时目录内的文件（不应被索引）
+    await mkdir(path.join(tempDir, 'venv', 'Lib'), { recursive: true });
+    await writeFile(path.join(tempDir, 'venv', 'Lib', 'fake.docx'), 'fake docx');
+    await mkdir(path.join(tempDir, 'env311'), { recursive: true });
+    await writeFile(path.join(tempDir, 'env311', 'fake.xlsx'), 'fake xlsx');
+
+    const snapshot = await captureLocalArtifactMetadataSnapshot(tempDir);
+    const indexedPaths = Object.keys(snapshot).map(p => p.replace(/\\/g, '/'));
+
+    assert.ok(indexedPaths.includes('deliverables/report.docx'));
+    assert.ok(indexedPaths.includes('summary.md'));
+    assert.equal(indexedPaths.includes('main.ts'), false);
+    assert.equal(indexedPaths.includes('test.py'), false);
+    assert.equal(indexedPaths.includes('config.json'), false);
+    assert.equal(indexedPaths.some(p => p.startsWith('venv/')), false);
+    assert.equal(indexedPaths.some(p => p.startsWith('env311/')), false);
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('inspectRuntimeAvailability 优先复用系统已存在的真实全局路径', async () => {
+  const executedCommands: string[] = [];
+  const fakeBackend = {
+    async execute(cmd: string) {
+      executedCommands.push(cmd);
+      if (cmd.includes('python')) {
+        return { exitCode: 0, output: 'C:\\Python311\\python.exe\n', truncated: false };
+      }
+      if (cmd.includes('node')) {
+        return { exitCode: 0, output: 'C:\\nodejs\\node.exe\n', truncated: false };
+      }
+      return { exitCode: 1, output: '', truncated: false };
+    },
+  };
+
+  const availability = await inspectRuntimeAvailability(fakeBackend);
+  assert.equal(availability.pythonAvailable, true);
+  assert.equal(availability.pythonPath, 'C:\\Python311\\python.exe');
+  assert.equal(availability.nodeAvailable, true);
+  assert.equal(availability.nodePath, 'C:\\nodejs\\node.exe');
+  // 已有环境时不会触发 winget 安装命令
+  assert.equal(executedCommands.some(cmd => cmd.includes('winget install')), false);
+});
+
+test('inspectRuntimeAvailability 在全局缺失环境时尝试通过 winget 全局安装', async () => {
+  const executedCommands: string[] = [];
+  let installedPython = false;
+  let installedNode = false;
+
+  const fakeBackend = {
+    async execute(cmd: string) {
+      executedCommands.push(cmd);
+      if (cmd.includes('winget --version')) {
+        return { exitCode: 0, output: 'v1.7.0', truncated: false };
+      }
+      if (cmd.includes('winget install --id Python.Python.3.12')) {
+        installedPython = true;
+        return { exitCode: 0, output: 'Successfully installed', truncated: false };
+      }
+      if (cmd.includes('winget install --id OpenJS.NodeJS.LTS')) {
+        installedNode = true;
+        return { exitCode: 0, output: 'Successfully installed', truncated: false };
+      }
+      if (installedPython && cmd.includes('python')) {
+        return { exitCode: 0, output: 'C:\\Program Files\\Python312\\python.exe\n', truncated: false };
+      }
+      if (installedNode && cmd.includes('node')) {
+        return { exitCode: 0, output: 'C:\\Program Files\\nodejs\\node.exe\n', truncated: false };
+      }
+      return { exitCode: 1, output: '', truncated: false };
+    },
+  };
+
+  const availability = await inspectRuntimeAvailability(fakeBackend);
+  assert.equal(installedPython, true);
+  assert.equal(installedNode, true);
+  assert.equal(availability.pythonAvailable, true);
+  assert.equal(availability.pythonPath, 'C:\\Program Files\\Python312\\python.exe');
+  assert.equal(availability.nodeAvailable, true);
+  assert.equal(availability.nodePath, 'C:\\Program Files\\nodejs\\node.exe');
 });
 

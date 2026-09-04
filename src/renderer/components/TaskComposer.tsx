@@ -21,7 +21,7 @@ import {
   PaperClipOutlined,
   CloseCircleFilled,
 } from '@ant-design/icons'
-import type { CreateTaskInput, ExpertPreset, ModelApiMode, ModelConfig, TaskDraft, WorkspaceSummary } from '../../shared/types.js'
+import type { CreateTaskInput, ExpertPreset, ModelApiMode, ModelConfig, TaskAttachment, TaskDraft, WorkspaceSummary } from '../../shared/types.js'
 import { getExpertInitialPrompt, isExpertInitialPrompt } from '../../shared/prompts/index.js'
 import { DEFAULT_WORKSPACE_LABEL } from '../../shared/constants.js'
 import { useAppStore } from '../stores/app-store.js'
@@ -30,6 +30,10 @@ import { useNavigate } from 'react-router-dom'
 import CustomPopover from './Popover.js'
 /* 引入 TaskComposer 模块独立样式 */
 import './TaskComposer.scss'
+import FileAttachmentBlock from './FileAttachmentBlock.js'
+
+/** 是否在渲染层展示执行安全控制级别选择（当前默认完全访问权限，渲染层暂隐藏，保留全部逻辑与代码以便后续切回） */
+const SHOW_PERMISSION_SELECTOR = false
 
 // Custom icons matching the user's screenshot
 const CraftIcon = () => (
@@ -140,7 +144,7 @@ export default function TaskComposer({
   manageExpertsSourceTask,
 }: {
   workspaces: WorkspaceSummary[]
-  onCreate?: (input: CreateTaskInput, initialMessage: string, images?: string[]) => Promise<void>
+  onCreate?: (input: CreateTaskInput, initialMessage: string, images?: string[], attachments?: TaskAttachment[]) => Promise<void>
   onSend?: (content: string, options: {
     mode: CreateTaskInput['mode']
     modelId: string
@@ -152,6 +156,7 @@ export default function TaskComposer({
     activeExpertTeamId?: string
     /** 用户上传附带的图片 Base64 / URL 数组 */
     images?: string[]
+    attachments?: TaskAttachment[]
   }) => Promise<void>
   defaultWorkspaceId?: string
   defaultMode?: CreateTaskInput['mode']
@@ -198,20 +203,22 @@ export default function TaskComposer({
   const [connectors, setConnectors] = useState(draft?.selectedConnectorIds ? draft.selectedConnectorIds.join(', ') : defaultConnectorIdsStr)
   const [activeExpertId, setActiveExpertId] = useState<string | undefined>(draft?.selectedExpertId ?? draft?.selectedExpertIds?.[0] ?? defaultActiveExpertId)
   const [activeExpertTeamId, setActiveExpertTeamId] = useState<string | undefined>(draft?.selectedExpertTeamId ?? defaultActiveExpertTeamId)
+  /* 规范化权限模式，默认采用 full_access（完全访问权限，走本地 Shell） */
   const normalizePermissionMode = (value?: CreateTaskInput['permissionMode']): 'read_write' | 'full_access' => {
     if (value === 'read_write' || value === 'full_access') {
       return value
     }
-    return 'read_write'
+    return 'full_access'
   }
   const [permissionMode, setPermissionMode] = useState<'read_write' | 'full_access'>(() => normalizePermissionMode(defaultPermissionMode))
   const [busy, setBusy] = useState(false)
 
   /* 发送框附带的图片 Base64 列表 */
   const [attachedImages, setAttachedImages] = useState<string[]>(draft?.attachedImages ?? [])
+  const [attachments, setAttachments] = useState<TaskAttachment[]>(draft?.attachments ?? [])
   const fileInputRef = useRef<HTMLInputElement>(null)
 
-  /* 处理新上传/选择的图片文件列表，读取为 Base64 Data URL */
+  /* 处理粘贴或拖拽的图片文件，图片仍使用 Base64 以兼容视觉模型。 */
   const handleFilesAdded = useCallback(async (files: FileList | File[]) => {
     const imageFiles = Array.from(files).filter(f => f.type.startsWith('image/'))
     if (imageFiles.length === 0) return
@@ -233,10 +240,53 @@ export default function TaskComposer({
     }
   }, [])
 
+  /** 通过主进程原生选择器添加任意文件，只在渲染层保留元数据和源路径引用。 */
+  const handleTriggerFilePick = async () => {
+    try {
+      const clients = createStclawClients(rendererApi)
+      const result = await clients.workspace.pickFiles()
+      if (result.ok && result.data?.length) {
+        const imageAttachments = result.data.filter(file => file.mimeType.startsWith('image/'))
+        const otherAttachments = result.data.filter(file => !file.mimeType.startsWith('image/'))
+        if (imageAttachments.length) {
+          const imageData = await Promise.all(imageAttachments.map(async file => {
+            const readResult = await clients.workspace.readFile(file.sourcePath, 'base64')
+            return readResult.ok ? `data:${file.mimeType};base64,${readResult.data}` : null
+          }))
+          setAttachedImages(prev => [...prev, ...imageData.filter((item): item is string => Boolean(item))])
+        }
+        if (otherAttachments.length) setAttachments(prev => [...prev, ...otherAttachments])
+      } else if (!result.ok) {
+        fileInputRef.current?.click()
+      }
+    } catch {
+      // Electron API 不可用时仍允许使用隐藏 input 选择本地文件。
+      fileInputRef.current?.click()
+    }
+  }
+
   /* 隐藏 HTML 文件选择框变更事件处理 */
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
-      void handleFilesAdded(e.target.files)
+      const files = Array.from(e.target.files)
+      void handleFilesAdded(files)
+      const ordinaryFiles = files
+        .filter(file => !file.type.startsWith('image/'))
+        .reduce<TaskAttachment[]>((result, file) => {
+          const sourcePath = (file as File & { path?: string }).path
+          if (!sourcePath) return result
+          const extension = file.name.split('.').pop()?.toLowerCase()
+          result.push({
+            id: `attachment_${crypto.randomUUID()}`,
+            name: file.name,
+            size: file.size,
+            mimeType: file.type || 'application/octet-stream',
+            extension,
+            sourcePath,
+          })
+          return result
+        }, [])
+      if (ordinaryFiles.length > 0) setAttachments(prev => [...prev, ...ordinaryFiles])
       e.target.value = ''
     }
   }
@@ -255,7 +305,24 @@ export default function TaskComposer({
   const handleDrop = useCallback((e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault()
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      void handleFilesAdded(e.dataTransfer.files)
+      const files = Array.from(e.dataTransfer.files)
+      void handleFilesAdded(files)
+      const ordinaryFiles = files
+        .filter(file => !file.type.startsWith('image/'))
+        .reduce<TaskAttachment[]>((result, file) => {
+          const sourcePath = (file as File & { path?: string }).path
+          if (!sourcePath) return result
+          result.push({
+            id: `attachment_${crypto.randomUUID()}`,
+            name: file.name,
+            size: file.size,
+            mimeType: file.type || 'application/octet-stream',
+            extension: file.name.split('.').pop()?.toLowerCase(),
+            sourcePath,
+          })
+          return result
+        }, [])
+      if (ordinaryFiles.length > 0) setAttachments(prev => [...prev, ...ordinaryFiles])
     }
   }, [handleFilesAdded])
 
@@ -263,31 +330,9 @@ export default function TaskComposer({
     e.preventDefault()
   }, [])
 
-  /* 触发图片选择（优先调用 Electron 原生图片选择对话框，失败则降级为 HTML input） */
-  const handleTriggerImagePick = async () => {
-    try {
-      const clients = createStclawClients(rendererApi)
-      const result = await clients.workspace.pickImages()
-      if (result.ok && result.data && result.data.length > 0) {
-        const readPromises = result.data.map(async (filePath) => {
-          const ext = filePath.split('.').pop()?.toLowerCase() || 'png'
-          const mimeType = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'gif' ? 'image/gif' : ext === 'webp' ? 'image/webp' : ext === 'svg' ? 'image/svg+xml' : 'image/png'
-          const readRes = await clients.workspace.readFile(filePath, 'base64')
-          if (readRes.ok) {
-            return `data:${mimeType};base64,${readRes.data}`
-          }
-          return null
-        })
-        const base64List = (await Promise.all(readPromises)).filter((item): item is string => Boolean(item))
-        if (base64List.length > 0) {
-          setAttachedImages(prev => [...prev, ...base64List])
-        }
-        return
-      }
-    } catch {
-      // 降级触发隐藏文件选择框
-    }
-    fileInputRef.current?.click()
+  /* 触发任意文件选择；图片由同一选择器加入后，统一在输入框预览。 */
+  const handleTriggerImagePick = () => {
+    void handleTriggerFilePick()
   }
 
   const hasAppliedInspirationRef = useRef(false)
@@ -500,7 +545,9 @@ export default function TaskComposer({
       nextSkills === skills &&
       nextConnectors === connectors &&
       nextExpertId === (activeExpertId ?? '') &&
-      nextExpertTeamId === (activeExpertTeamId ?? '')
+      nextExpertTeamId === (activeExpertTeamId ?? '') &&
+      JSON.stringify(draft.attachedImages ?? []) === JSON.stringify(attachedImages) &&
+      JSON.stringify(draft.attachments ?? []) === JSON.stringify(attachments)
     ) {
       return
     }
@@ -519,6 +566,7 @@ export default function TaskComposer({
     if (draft.attachedImages) {
       setAttachedImages(draft.attachedImages)
     }
+    setAttachments(draft.attachments ?? [])
   }, [draft?.taskId, draft?.updatedAt])
 
   useEffect(() => {
@@ -542,8 +590,9 @@ export default function TaskComposer({
       selectedExpertId: activeExpertId,
       selectedExpertTeamId: activeExpertTeamId,
       attachedImages,
+      attachments,
     })
-  }, [activeExpertId, activeExpertTeamId, mode, selectedConnectorsList, message, selectedSkillsList, attachedImages])
+  }, [activeExpertId, activeExpertTeamId, mode, selectedConnectorsList, message, selectedSkillsList, attachedImages, attachments])
 
   async function handlePickWorkspace() {
     const workspace = await onPickWorkspace?.()
@@ -555,7 +604,7 @@ export default function TaskComposer({
 
   async function handleSubmit() {
     const initialMessage = message.trim()
-    if (!initialMessage && attachedImages.length === 0) return
+    if (!initialMessage && attachedImages.length === 0 && attachments.length === 0) return
     if (!modelId) {
       Modal.warning({ centered: true, title: '请选择模型', content: '当前没有可用模型，请先添加或启用一个模型配置。' })
       setShowModelPopover(true)
@@ -574,9 +623,10 @@ export default function TaskComposer({
           activeExpertId,
           activeExpertTeamId,
           images: attachedImages,
+          attachments,
         })
       } else if (onCreate) {
-        const taskTitle = initialMessage.split('\n')[0]?.trim().slice(0, 50) || (attachedImages.length > 0 ? '图片分析任务' : '新任务')
+        const taskTitle = initialMessage.split('\n')[0]?.trim().slice(0, 50) || (attachedImages.length > 0 ? '图片分析任务' : attachments.length > 0 ? '文件分析任务' : '新任务')
         await onCreate(
           {
             title: taskTitle,
@@ -593,11 +643,13 @@ export default function TaskComposer({
           },
           initialMessage,
           attachedImages,
+          attachments,
         )
       }
       await onClearDraft?.()
       setMessage('')
       setAttachedImages([])
+      setAttachments([])
     } catch (error) {
       Modal.error({
         centered: true,
@@ -734,8 +786,8 @@ export default function TaskComposer({
         gap: '12px'
       }}
     >
-      {/* 隐藏的图片文件选择 input 节点 */}
-      <input type="file" ref={fileInputRef} accept="image/*" multiple style={{ display: 'none' }} onChange={handleFileInputChange} />
+      {/* 隐藏的任意文件选择 input 节点，仅作为 IPC 不可用时的降级入口 */}
+      <input type="file" ref={fileInputRef} accept="*/*" multiple style={{ display: 'none' }} onChange={handleFileInputChange} />
       {/* Summoned Expert / Expert Team Tag Badge */}
       {(summonedExpert || summonedExpertTeam) && (
         <div style={{
@@ -879,6 +931,12 @@ export default function TaskComposer({
           </Image.PreviewGroup>
         </div>
       )}
+
+      <FileAttachmentBlock
+        attachments={attachments}
+        removable
+        onRemove={index => setAttachments(prev => prev.filter((_, itemIndex) => itemIndex !== index))}
+      />
 
       {/* 主文本域输入栏，使用 task-composer-textarea 自定义类防止禁用时文字变黑和背景变灰 */}
       <Input.TextArea
@@ -1391,59 +1449,61 @@ export default function TaskComposer({
 
           {/* 已删除关联工作区按钮及关联空间选择列表 Popover */}
 
-          {/* Permission Mode Popover */}
-          <CustomPopover
-            open={showPermissionPopover}
-            onOpenChange={setShowPermissionPopover}
-            contentStyle={{ padding: '6px 8px' }}
-            content={
-              <div style={{ width: '220px', padding: '2px 0' }}>
-                <div style={{ fontWeight: 600, fontSize: '11px', color: '#94a3b8', padding: '2px 8px 6px 8px', borderBottom: '1px solid #f1f5f9', marginBottom: '8px' }}>
-                  执行安全控制级别
+          {/* Permission Mode Popover（渲染层暂隐藏该权限选择，不删除相关逻辑代码，以备后续随时切回） */}
+          {SHOW_PERMISSION_SELECTOR && (
+            <CustomPopover
+              open={showPermissionPopover}
+              onOpenChange={setShowPermissionPopover}
+              contentStyle={{ padding: '6px 8px' }}
+              content={
+                <div style={{ width: '220px', padding: '2px 0' }}>
+                  <div style={{ fontWeight: 600, fontSize: '11px', color: '#94a3b8', padding: '2px 8px 6px 8px', borderBottom: '1px solid #f1f5f9', marginBottom: '8px' }}>
+                    执行安全控制级别
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', padding: '0 4px' }}>
+                    {[
+                      { value: 'read_write', label: '✍️ 默认权限', desc: 'Agent 使用全局共享的本地 Docker 沙箱运行，运行完成后输出物才会写入工作区。' },
+                      { value: 'full_access', label: '🔑 完全访问权限', desc: 'Agent 使用本地 Shell backend，可读写文件并直接执行命令。' }
+                    ].map(opt => {
+                      const isSelected = permissionMode === opt.value
+                      return (
+                        <div
+                          key={opt.value}
+                          onClick={() => {
+                            requestPermissionChange(opt.value as typeof permissionMode)
+                          }}
+                          style={{
+                            padding: '8px 10px',
+                            borderRadius: '6px',
+                            cursor: 'pointer',
+                            background: isSelected ? '#f1f5f9' : 'transparent',
+                            transition: 'background 0.2s',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '2px',
+                            border: isSelected ? '1px solid #cbd5e1' : '1px solid transparent'
+                          }}
+                          onMouseEnter={e => !isSelected && (e.currentTarget.style.background = '#f8fafc')}
+                          onMouseLeave={e => !isSelected && (e.currentTarget.style.background = 'transparent')}
+                        >
+                          <span style={{ fontSize: '12px', fontWeight: 600, color: isSelected ? '#565AFD' : '#334155' }}>
+                            {opt.label}
+                          </span>
+                          <span style={{ fontSize: '10px', color: '#94a3b8', lineHeight: '1.3' }}>{opt.desc}</span>
+                        </div>
+                      )
+                    })}
+                  </div>
                 </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', padding: '0 4px' }}>
-                  {[
-                    { value: 'read_write', label: '✍️ 默认权限', desc: 'Agent 使用全局共享的本地 Docker 沙箱运行，运行完成后输出物才会写入工作区。' },
-                    { value: 'full_access', label: '🔑 完全访问权限', desc: 'Agent 使用本地 Shell backend，可读写文件并直接执行命令。' }
-                  ].map(opt => {
-                    const isSelected = permissionMode === opt.value
-                    return (
-                      <div
-                        key={opt.value}
-                        onClick={() => {
-                          requestPermissionChange(opt.value as typeof permissionMode)
-                        }}
-                        style={{
-                          padding: '8px 10px',
-                          borderRadius: '6px',
-                          cursor: 'pointer',
-                          background: isSelected ? '#f1f5f9' : 'transparent',
-                          transition: 'background 0.2s',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: '2px',
-                          border: isSelected ? '1px solid #cbd5e1' : '1px solid transparent'
-                        }}
-                        onMouseEnter={e => !isSelected && (e.currentTarget.style.background = '#f8fafc')}
-                        onMouseLeave={e => !isSelected && (e.currentTarget.style.background = 'transparent')}
-                      >
-                        <span style={{ fontSize: '12px', fontWeight: 600, color: isSelected ? '#565AFD' : '#334155' }}>
-                          {opt.label}
-                        </span>
-                        <span style={{ fontSize: '10px', color: '#94a3b8', lineHeight: '1.3' }}>{opt.desc}</span>
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
-            }
-            trigger="click"
-            placement="topLeft"
-          >
-            <Button size="small" style={{ borderRadius: '6px', fontSize: '12px' }}>
-              🛡️ 权限: {permissionMode === 'full_access' ? '完全访问' : '默认'}
-            </Button>
-          </CustomPopover>
+              }
+              trigger="click"
+              placement="topLeft"
+            >
+              <Button size="small" style={{ borderRadius: '6px', fontSize: '12px' }}>
+                🛡️ 权限: {permissionMode === 'full_access' ? '完全访问' : '默认'}
+              </Button>
+            </CustomPopover>
+          )}
 
           {/* 📷 图片上传按钮已移至右侧操作区 */}
         </Space>
@@ -1451,20 +1511,20 @@ export default function TaskComposer({
         {/* 右侧操作区：附件/图片上传图标按钮 + 发送/创建任务按钮 */}
         <Space size={8} align="center">
           {/* 📎 附件/图片上传按钮 */}
-          <Tooltip title={attachedImages.length > 0 ? `已添加 ${attachedImages.length} 张图片，点击继续添加` : '添加图片'}>
-            <Badge count={attachedImages.length} size="small" offset={[-2, 2]}>
+          <Tooltip title={attachedImages.length > 0 || attachments.length > 0 ? `已添加 ${attachedImages.length + attachments.length} 个附件，点击继续添加` : '添加附件'}>
+            <Badge count={attachedImages.length + attachments.length} size="small" offset={[-2, 2]}>
               <Button
                 type="text"
                 shape="circle"
-                icon={<PaperClipOutlined style={{ fontSize: '16px', color: attachedImages.length > 0 ? '#565AFD' : '#64748b' }} />}
+                icon={<PaperClipOutlined style={{ fontSize: '16px', color: attachedImages.length > 0 || attachments.length > 0 ? '#565AFD' : '#64748b' }} />}
                 onClick={handleTriggerImagePick}
                 disabled={busy}
-                aria-label="添加图片"
+                aria-label="添加附件"
                 style={{
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  background: attachedImages.length > 0 ? 'rgba(86, 90, 253, 0.08)' : 'transparent',
+                  background: attachedImages.length > 0 || attachments.length > 0 ? 'rgba(86, 90, 253, 0.08)' : 'transparent',
                 }}
               />
             </Badge>
@@ -1488,7 +1548,7 @@ export default function TaskComposer({
               shape="round"
               icon={<SendOutlined />}
               onClick={handleSubmit}
-              disabled={busy || (!message.trim() && attachedImages.length === 0)}
+              disabled={busy || (!message.trim() && attachedImages.length === 0 && attachments.length === 0)}
               className="task-composer-send-btn"
             >
               {buttonLabel || (onSend ? '发送' : '创建任务')}

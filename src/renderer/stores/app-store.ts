@@ -12,6 +12,7 @@ import type {
   ModelConfig,
   Task,
   TaskDraft,
+  TaskAttachment,
   TaskRuntimePayload,
   TaskSummary,
   TaskWorkspaceContext,
@@ -81,11 +82,11 @@ type AppStoreState = {
   selectTask(taskId: string): Promise<void>
   reloadTask(taskId: string): Promise<void>
   /** 创建新任务，支持传入初始消息文本与可选图片列表 */
-  createTask(input: CreateTaskInput, initialMessage?: string, images?: string[]): Promise<Task>
+  createTask(input: CreateTaskInput, initialMessage?: string, images?: string[], attachments?: TaskAttachment[]): Promise<Task>
   createWorkspace(input: CreateWorkspaceInput): Promise<WorkspaceSummary | undefined>
   createWorkspaceFromFolderPicker(): Promise<WorkspaceSummary | undefined>
   /** 发送用户消息，支持附带图片 */
-  sendMessage(taskId: string, content: string, images?: string[]): Promise<void>
+  sendMessage(taskId: string, content: string, images?: string[], attachments?: TaskAttachment[]): Promise<void>
   loadDraft(taskId: string): Promise<void>
   saveDraft(taskId: string, draft: Omit<TaskDraft, 'taskId' | 'updatedAt'>): Promise<void>
   clearDraft(taskId: string): Promise<void>
@@ -907,7 +908,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   async reloadTask(taskId: string) {
     await get().selectTask(taskId)
   },
-  async createTask(input: CreateTaskInput, initialMessage?: string, images?: string[]) {
+  async createTask(input: CreateTaskInput, initialMessage?: string, images?: string[], attachments?: TaskAttachment[]) {
     const clients = createStclawClients(rendererApi)
     const result = await clients.task.create(input)
     if (!result.ok) {
@@ -922,8 +923,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       tasks: [awaitSummary(task, currentWorkspaces), ...state.tasks],
     }))
 
-    if (initialMessage || (images && images.length > 0)) {
-      const metadata = images && images.length > 0 ? { images } : undefined
+    if (initialMessage || (images && images.length > 0) || (attachments && attachments.length > 0)) {
+      const metadata = images?.length || attachments?.length ? { ...(images?.length ? { images } : {}), ...(attachments?.length ? { attachments } : {}) } : undefined
       const messageResult = await clients.message.create(task.id, {
         content: initialMessage || '',
         role: 'user',
@@ -974,9 +975,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       path: picked.data,
     })
   },
-  async sendMessage(taskId: string, content: string, images?: string[]) {
+  async sendMessage(taskId: string, content: string, images?: string[], attachments?: TaskAttachment[]) {
     const clients = createStclawClients(rendererApi)
-    const metadata = images && images.length > 0 ? { images } : undefined
+    const metadata = images?.length || attachments?.length ? { ...(images?.length ? { images } : {}), ...(attachments?.length ? { attachments } : {}) } : undefined
     const result = await clients.message.create(taskId, { content, role: 'user', metadata })
     if (!result.ok) {
       throw new Error(result.error.message)
@@ -1024,6 +1025,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       current.selectedExpertId === draft.selectedExpertId &&
       current.selectedExpertTeamId === draft.selectedExpertTeamId &&
       JSON.stringify(current.attachedImages ?? []) === JSON.stringify(draft.attachedImages ?? [])
+      && JSON.stringify(current.attachments ?? []) === JSON.stringify(draft.attachments ?? [])
     ) {
       return
     }

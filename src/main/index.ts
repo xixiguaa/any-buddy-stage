@@ -20,6 +20,11 @@ function stopSandboxBeforeExit(): Promise<void> {
   if (sandboxCleanupComplete) {
     return Promise.resolve()
   }
+  // 若未启动或预热过任何 Docker 沙箱容器，直接跳过容器停止清理，快速退出
+  if (!DockerSandboxBackend.hasActiveSandboxes()) {
+    sandboxCleanupComplete = true
+    return Promise.resolve()
+  }
   if (!sandboxCleanupPromise) {
     sandboxCleanupPromise = DockerSandboxBackend.closeGlobalSandbox()
       .catch(error => {
@@ -73,8 +78,6 @@ async function bootstrap() {
   })
 
   await service.init()
-  // 应用启动即恢复固定 Docker 容器：不存在时创建，停止时启动，运行中则直接复用。
-  await DockerSandboxBackend.prewarmGlobalSandbox()
   registerIpcHandlers(service)
 
   bus.on('agent-runs:active-changed', runs => {
@@ -88,6 +91,21 @@ async function bootstrap() {
   }) as typeof bus.emitTaskRuntime
 
   openMainWindow()
+
+  // 进应用时判断当前系统的权限设置：
+  // 1. 若配置为 Docker 沙箱权限（显式开启沙箱且未配置为 full_access），才在后台尝试启动/预热沙箱容器；
+  // 2. 若配置为本地 shell backend 完全访问权限（默认情况），则不启动 Docker 沙箱。
+  const settings = service.getSettings()
+  const isSandboxPermission = settings?.sandboxEnabled === true && settings?.defaultPermissionMode !== 'full_access'
+
+  if (isSandboxPermission) {
+    console.log('[DockerSandbox] 当前系统设置为 Docker 沙箱权限，正在后台预热沙箱容器...')
+    void DockerSandboxBackend.prewarmGlobalSandbox().catch(error => {
+      console.warn('[DockerSandbox] 启动后台预热跳过（本地 Docker 可能未开启）：', error instanceof Error ? error.message : error)
+    })
+  } else {
+    console.log('[DockerSandbox] 当前配置为完全访问权限（LocalShellBackend），跳过 Docker 沙箱启动与预热。')
+  }
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

@@ -109,6 +109,87 @@ $border-focus: #565AFD;
   }
 }
 
+.file-attachment-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  background: #ffffff;
+  border: 1px solid #f1f5f9;
+  border-radius: 8px;
+}
+
+.file-attachment-list-compact {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.file-attachment-block {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: min(270px, 100%);
+  min-height: 42px;
+  padding: 7px 10px;
+  box-sizing: border-box;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  color: #334155;
+}
+
+.file-attachment-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  flex: 0 0 26px;
+  border-radius: 6px;
+  background: #e8f0ff;
+  color: #4f7edb;
+}
+
+.file-attachment-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  line-height: 1.25;
+}
+
+.file-attachment-name,
+.file-attachment-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-attachment-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: #334155;
+}
+
+.file-attachment-meta {
+  margin-top: 2px;
+  font-size: 10px;
+  color: #94a3b8;
+}
+
+.file-attachment-remove {
+  flex: 0 0 auto;
+  color: #94a3b8;
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+
+.file-attachment-remove:hover,
+.file-attachment-remove:focus {
+  color: #ef4444;
+}
+
 .composer,
 .composer-panel {
   padding: 16px;

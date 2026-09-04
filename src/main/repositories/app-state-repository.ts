@@ -1,7 +1,7 @@
 import { dirname } from 'node:path'
 import { mkdirSync } from 'node:fs'
 import Database from 'better-sqlite3'
-import type { AppState, Workspace, Task, TaskWorkspace, Message, TaskDraft, AgentRun, AgentEvent, HumanApproval, AppSettings, ModelConfig, ExpertPreset, ExpertTeamPreset, TaskArtifactRecord } from '../../shared/types.js'
+import type { AppState, Workspace, Task, TaskWorkspace, Message, TaskDraft, AgentRun, AgentEvent, HumanApproval, AppSettings, ModelConfig, ExpertPreset, ExpertTeamPreset, TaskArtifactRecord, TaskAttachment } from '../../shared/types.js'
 
 export class AppStateRepository {
   private db: Database.Database | null = null
@@ -82,6 +82,7 @@ export class AppStateRepository {
         selectedExpertIds TEXT NOT NULL DEFAULT '[]',
         selectedExpertId TEXT,
         selectedExpertTeamId TEXT,
+        attachments TEXT NOT NULL DEFAULT '[]',
         updatedAt TEXT NOT NULL
       );
 
@@ -231,6 +232,9 @@ export class AppStateRepository {
     if (!draftColumns.some(column => column.name === 'selectedExpertTeamId')) {
       db.prepare('ALTER TABLE drafts ADD COLUMN selectedExpertTeamId TEXT').run()
     }
+    if (!draftColumns.some(column => column.name === 'attachments')) {
+      db.prepare("ALTER TABLE drafts ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'").run()
+    }
 
     const expertColumns = db.prepare('PRAGMA table_info(experts)').all() as Array<{ name: string }>
     if (!expertColumns.some(column => column.name === 'initialPrompt')) {
@@ -314,6 +318,7 @@ export class AppStateRepository {
       selectedExpertIds: row.selectedExpertIds ? JSON.parse(row.selectedExpertIds) : [],
       selectedExpertId: row.selectedExpertId || (row.selectedExpertIds ? JSON.parse(row.selectedExpertIds)?.[0] : undefined),
       selectedExpertTeamId: row.selectedExpertTeamId || undefined,
+      attachments: row.attachments ? JSON.parse(row.attachments) as TaskAttachment[] : [],
       updatedAt: row.updatedAt,
     }))
 
@@ -404,7 +409,9 @@ export class AppStateRepository {
       tavilyApiKey: settingsMap.tavilyApiKey || undefined,
       maxConcurrentRuns: settingsMap.maxConcurrentRuns ? parseInt(settingsMap.maxConcurrentRuns, 10) : 2,
       defaultWorkspaceId: settingsMap.defaultWorkspaceId || undefined,
-      sandboxEnabled: settingsMap.sandboxEnabled === 'true',
+      // 默认设置为完全访问权限；若数据库有显式设置则读取，未设置时默认不走沙箱
+      sandboxEnabled: settingsMap.sandboxEnabled !== undefined ? settingsMap.sandboxEnabled === 'true' : false,
+      defaultPermissionMode: (settingsMap.defaultPermissionMode as any) || 'full_access',
       wechatWebhook: settingsMap.wechatWebhook || undefined,
       wechatSecret: settingsMap.wechatSecret || undefined,
       dingtalkWebhook: settingsMap.dingtalkWebhook || undefined,
@@ -571,8 +578,8 @@ export class AppStateRepository {
 
       // Insert drafts
       const insertDraft = db.prepare(`
-        INSERT INTO drafts (taskId, content, selectedMode, selectedSkillIds, selectedConnectorIds, selectedExpertIds, selectedExpertId, selectedExpertTeamId, updatedAt)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO drafts (taskId, content, selectedMode, selectedSkillIds, selectedConnectorIds, selectedExpertIds, selectedExpertId, selectedExpertTeamId, attachments, updatedAt)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       for (const d of s.drafts) {
         insertDraft.run(
@@ -584,6 +591,7 @@ export class AppStateRepository {
           JSON.stringify(d.selectedExpertIds ?? []),
           d.selectedExpertId || null,
           d.selectedExpertTeamId || null,
+          JSON.stringify(d.attachments ?? []),
           d.updatedAt
         )
       }

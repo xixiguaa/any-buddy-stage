@@ -57,6 +57,7 @@ export default function TaskDetailComposerSection() {
             selectedExpertId: draft.selectedExpertId,
             selectedExpertTeamId: draft.selectedExpertTeamId,
             attachedImages: draft.attachedImages,
+            attachments: draft.attachments,
           })
         }}
         onClearDraft={() => clearDraft(taskId)}
@@ -78,7 +79,7 @@ export default function TaskDetailComposerSection() {
           }
           // 刷新任务详情，保证头部 Task Mode 状态与选定模式 100% 同步
           await selectTask(taskId)
-          await sendMessage(taskId, content, options.images)
+          await sendMessage(taskId, content, options.images, options.attachments)
           await clearDraft(taskId)
         }}
       />

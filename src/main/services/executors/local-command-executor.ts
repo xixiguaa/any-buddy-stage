@@ -115,7 +115,12 @@ export class LocalCommandExecutor implements CommandExecutor {
 
       child.on('error', err => {
         clearTimer();
-        rejectOnce(err);
+        // 如果系统找不到 docker 命令 (ENOENT)，包装更友好的错误提示
+        const isEnoent = (err as NodeJS.ErrnoException)?.code === 'ENOENT';
+        const enhancedError = isEnoent
+          ? new Error('未检测到本地 Docker 命令（docker），请确认系统已安装 Docker 并配置 PATH 环境变量；如无需 Docker 运行，可在任务设置中将权限模式切换为“完全访问权限”。')
+          : err;
+        rejectOnce(enhancedError);
       });
 
       child.on('close', code => {

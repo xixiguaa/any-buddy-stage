@@ -57,8 +57,8 @@ export default function NewTaskPage() {
           onDraftChange={draft => saveDraft(NEW_TASK_DRAFT_ID, draft)}
           onClearDraft={() => clearDraft(NEW_TASK_DRAFT_ID)}
           onPickWorkspace={() => createWorkspaceFromFolderPicker()}
-          onCreate={async (input, initialMessage, images) => {
-            const task = await createTask(input, initialMessage, images)
+          onCreate={async (input, initialMessage, images, attachments) => {
+            const task = await createTask(input, initialMessage, images, attachments)
             navigate(`/tasks/${task.id}`)
           }}
         />

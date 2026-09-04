@@ -233,6 +233,15 @@ export function registerIpcHandlers(appService: AppService) {
     }
   })
 
+  ipcMain.handle(IPC_CHANNELS.workspacesPickFiles, async () => {
+    try {
+      // 调起系统原生对话框，允许用户选择任意类型的本地文件
+      return ok(await appService.pickFiles())
+    } catch (error) {
+      return fail(error)
+    }
+  })
+
   ipcMain.handle(IPC_CHANNELS.workspacesRemove, async (_event, workspaceId: string) => {
     try {
       // 标记删除后再中止关联运行，避免运行收尾时将产物回写。
