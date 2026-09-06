@@ -773,8 +773,12 @@ async function loadInitialWorkspaceFiles(rootDir: string, maxFiles = 2000, maxFi
         } else if (entry.isFile()) {
           try {
             const fileStat = await stat(fullPath);
-            if (fileStat.size <= maxFileSize) {
-              const relative = path.relative(rootDir, fullPath).replace(/\\/g, '/');
+            const relative = path.relative(rootDir, fullPath).replace(/\\/g, '/');
+            // 上传附件允许达到应用的 50 MB 单文件上限，不能沿用普通工作区文件的 2 MB 限制。
+            const fileSizeLimit = relative.startsWith('.stclaw-inputs/')
+              ? 50 * 1024 * 1024
+              : maxFileSize;
+            if (fileStat.size <= fileSizeLimit) {
               const virtualPath = `/${relative}`;
               const content = await readFile(fullPath);
               initialFiles[virtualPath] = new Uint8Array(content);
@@ -1909,6 +1913,15 @@ export class DeepAgentExecutor implements AgentExecutor {
       const baseMessages = (taskContext?.messages ?? []).map(message => {
         const isUser = message.role === 'user'
         const images = Array.isArray(message.metadata?.images) ? (message.metadata.images as string[]) : []
+        const attachments = Array.isArray(message.metadata?.attachments)
+          ? (message.metadata.attachments as Array<{ name?: string; mimeType?: string; agentPath?: string }>)
+          : []
+        const attachmentText = attachments.length > 0
+          ? [
+              '用户上传的附件（可通过文件工具读取）：',
+              ...attachments.map(attachment => `- ${attachment.name || '未命名文件'}${attachment.mimeType ? ` (${attachment.mimeType})` : ''}: ${attachment.agentPath || '路径不可用'}`),
+            ].join('\n')
+          : ''
 
         // 当用户消息包含图片时，转为多模态 Content Block 格式
         if (isUser && images.length > 0) {
@@ -1919,7 +1932,7 @@ export class DeepAgentExecutor implements AgentExecutor {
           return {
             role: 'user',
             content: [
-              { type: 'text', text: message.content || '请分析以下发送的图片。' },
+              { type: 'text', text: [message.content || '请分析以下发送的图片。', attachmentText].filter(Boolean).join('\n\n') },
               ...imageBlocks,
             ],
           }
@@ -1927,7 +1940,9 @@ export class DeepAgentExecutor implements AgentExecutor {
 
         return {
           role: message.role === 'tool' ? 'user' : message.role,
-          content: message.role === 'tool' ? `Tool result:\n${message.content}` : message.content,
+          content: message.role === 'tool'
+            ? `Tool result:\n${message.content}`
+            : [message.content, attachmentText].filter(Boolean).join('\n\n'),
         }
       })
 

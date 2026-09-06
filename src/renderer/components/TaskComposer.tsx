@@ -255,7 +255,9 @@ export default function TaskComposer({
           }))
           setAttachedImages(prev => [...prev, ...imageData.filter((item): item is string => Boolean(item))])
         }
-        if (otherAttachments.length) setAttachments(prev => [...prev, ...otherAttachments])
+        // 图片同时保留为普通附件，主进程会把它复制到任务工作区，供 Agent 通过文件工具读取。
+        const selectedAttachments = [...imageAttachments, ...otherAttachments]
+        if (selectedAttachments.length) setAttachments(prev => [...prev, ...selectedAttachments])
       } else if (!result.ok) {
         fileInputRef.current?.click()
       }
@@ -270,22 +272,20 @@ export default function TaskComposer({
     if (e.target.files && e.target.files.length > 0) {
       const files = Array.from(e.target.files)
       void handleFilesAdded(files)
-      const ordinaryFiles = files
-        .filter(file => !file.type.startsWith('image/'))
-        .reduce<TaskAttachment[]>((result, file) => {
-          const sourcePath = (file as File & { path?: string }).path
-          if (!sourcePath) return result
-          const extension = file.name.split('.').pop()?.toLowerCase()
-          result.push({
-            id: `attachment_${crypto.randomUUID()}`,
-            name: file.name,
-            size: file.size,
-            mimeType: file.type || 'application/octet-stream',
-            extension,
-            sourcePath,
-          })
-          return result
-        }, [])
+      const ordinaryFiles = files.reduce<TaskAttachment[]>((result, file) => {
+        const sourcePath = (file as File & { path?: string }).path
+        if (!sourcePath) return result
+        const extension = file.name.split('.').pop()?.toLowerCase()
+        result.push({
+          id: `attachment_${crypto.randomUUID()}`,
+          name: file.name,
+          size: file.size,
+          mimeType: file.type || 'application/octet-stream',
+          extension,
+          sourcePath,
+        })
+        return result
+      }, [])
       if (ordinaryFiles.length > 0) setAttachments(prev => [...prev, ...ordinaryFiles])
       e.target.value = ''
     }
@@ -307,21 +307,19 @@ export default function TaskComposer({
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       const files = Array.from(e.dataTransfer.files)
       void handleFilesAdded(files)
-      const ordinaryFiles = files
-        .filter(file => !file.type.startsWith('image/'))
-        .reduce<TaskAttachment[]>((result, file) => {
-          const sourcePath = (file as File & { path?: string }).path
-          if (!sourcePath) return result
-          result.push({
-            id: `attachment_${crypto.randomUUID()}`,
-            name: file.name,
-            size: file.size,
-            mimeType: file.type || 'application/octet-stream',
-            extension: file.name.split('.').pop()?.toLowerCase(),
-            sourcePath,
-          })
-          return result
-        }, [])
+      const ordinaryFiles = files.reduce<TaskAttachment[]>((result, file) => {
+        const sourcePath = (file as File & { path?: string }).path
+        if (!sourcePath) return result
+        result.push({
+          id: `attachment_${crypto.randomUUID()}`,
+          name: file.name,
+          size: file.size,
+          mimeType: file.type || 'application/octet-stream',
+          extension: file.name.split('.').pop()?.toLowerCase(),
+          sourcePath,
+        })
+        return result
+      }, [])
       if (ordinaryFiles.length > 0) setAttachments(prev => [...prev, ...ordinaryFiles])
     }
   }, [handleFilesAdded])
