@@ -1064,29 +1064,34 @@ export default function TaskComposer({
           <span style={{ fontSize: '11px', color: '#64748b', display: 'flex', alignItems: 'center', marginRight: '4px' }}>
             已加载技能:
           </span>
-          {selectedSkillsList.map(skill => (
-            <Tag
-              key={skill.name} title={skill.description || skill.name}
-              closable
-              onClose={() => {
-                const updated = selectedSkillsList.filter(s => s !== skill).join(', ')
-                setSkills(updated)
-              }}
-              style={{
-                background: '#f1f5f9',
-                border: 'none',
-                borderRadius: '4px',
-                color: '#334155',
-                fontSize: '11px',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '2px',
-                margin: 0
-              }}
-            >
-              {skill}
-            </Tag>
-          ))}
+          {selectedSkillsList.map(skillName => {
+            const skillItem = localSkills.find(s => s.name === skillName)
+            return (
+              <Tag
+                key={skillName}
+                title={skillItem?.description || skillName}
+                closable
+                onClose={() => {
+                  const updated = selectedSkillsList.filter(s => s !== skillName).join(', ')
+                  setSkills(updated)
+                }}
+                style={{
+                  background: '#f1f5f9',
+                  border: 'none',
+                  borderRadius: '4px',
+                  color: '#334155',
+                  fontSize: '11px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  margin: 0
+                }}
+              >
+                <SkillIcon name={skillName} size={14} />
+                <span>{skillName}</span>
+              </Tag>
+            )
+          })}
         </div>
       )}
 
@@ -1591,9 +1596,12 @@ export default function TaskComposer({
                         onMouseEnter={e => !isChecked && (e.currentTarget.style.background = '#f8fafc')}
                         onMouseLeave={e => !isChecked && (e.currentTarget.style.background = 'transparent')}
                       >
-                        <span style={{ fontSize: '12px', color: isChecked ? '#0f172a' : '#475569', fontWeight: isChecked ? 600 : 500 }}>
-                          {skill}
-                        </span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', overflow: 'hidden' }}>
+                          <SkillIcon name={skill.name} size={18} />
+                          <span style={{ fontSize: '12px', color: isChecked ? '#0f172a' : '#475569', fontWeight: isChecked ? 600 : 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {skill.name}
+                          </span>
+                        </div>
                         <Checkbox checked={isChecked} style={{ pointerEvents: 'none' }} />
                       </div>
                     )

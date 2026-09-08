@@ -48,7 +48,7 @@
 - 运行时补丁通过 `agent-run:task-changed:<taskId>` 到达渲染进程，并在 `src/renderer/stores/app-store.ts` 中合并；不要为每个流式 token 重建 `messages`。
 - 主状态存储在 Electron `app.getPath('userData')` 下的 `stclaw.db`，不在仓库中。
 - 模型和 MCP 配置会通过 `AppService` 镜像到 `~/.stclaw` 下的文件；请通过主进程服务 API 访问。
-- 全局技能目录为 `~/.stclaw/skills/<skillId>/SKILL.md`。DeepAgents 会在执行前将选中的技能镜像到当前后端的 `.system-skill-cache`。
+- 全局技能目录为 `~/.stclaw/skills/<skillId>/SKILL.md`（或 `~/.stclaw/cache/skills`）。系统通过虚拟路径拦截就地映射，不再向工作区物理复制 `.system-skill-cache`。
 
 ## 界面与状态
 

@@ -1,10 +1,10 @@
 import { createMiddleware, tool } from 'langchain';
 import { ChatOpenAI } from '@langchain/openai';
-import { createDeepAgent, LocalShellBackend, registerHarnessProfile } from 'deepagents/node';
+import { createDeepAgent, FilesystemBackend, LocalShellBackend, registerHarnessProfile } from 'deepagents/node';
 import { Buffer } from 'node:buffer';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { cp, mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
@@ -1232,10 +1232,165 @@ const SYSTEM_SKILL_CACHE_DIRNAME = '.system-skill-cache';
 const GLOBAL_SKILLS_DIRNAME = 'skills';
 
 /**
- * 获取系统用户全局技能存储根目录 (~/.stclaw/skills)
+ * 获取系统用户全局技能存储根目录
+ * 优先使用 ~/.stclaw/cache/skills，若不存在则回退兼容 ~/.stclaw/skills
  */
 function getGlobalSkillsRoot() {
+  const cacheSkillsRoot = path.join(os.homedir(), STCLAW_DIRNAME, 'cache', GLOBAL_SKILLS_DIRNAME);
+  if (existsSync(cacheSkillsRoot)) {
+    return cacheSkillsRoot;
+  }
   return path.join(os.homedir(), STCLAW_DIRNAME, GLOBAL_SKILLS_DIRNAME);
+}
+
+/**
+ * 清理工作区内遗留的历史技能缓存目录（.system-skill-cache），净化用户工作区并释放磁盘空间
+ * 
+ * @param rootDir 工作区物理根路径
+ */
+async function cleanupLegacyWorkspaceSkillCache(rootDir: string): Promise<void> {
+  try {
+    const legacyDir = path.join(rootDir, SYSTEM_SKILL_CACHE_DIRNAME);
+    if (existsSync(legacyDir)) {
+      await rm(legacyDir, { recursive: true, force: true });
+      console.debug('[DeepAgentSkills] 已成功清理工作区历史遗留技能缓存目录:', legacyDir);
+    }
+  } catch (error) {
+    console.debug('[DeepAgentSkills] 清理工作区历史技能缓存失败 (非致命):', error);
+  }
+}
+
+/**
+ * 为 LocalShellBackend 安装技能虚拟路径就地拦截器
+ * 
+ * 将所有针对 `/.system-skill-cache/` 的读取、列举、搜索操作就地重定向至宿主机全局技能目录，
+ * 避免在用户工作区内物理生成缓存文件，彻底净化用户工作区并节省磁盘空间。
+ * 
+ * @param backend 本地 Shell 执行后端实例
+ * @param globalSkillsRoot 全局技能存储根路径
+ * @returns 还原拦截的卸载函数
+ */
+function installWorkspaceSkillVirtualPathGuard(
+  backend: LocalShellBackend,
+  globalSkillsRoot: string,
+): () => void {
+  const skillsBackend = new FilesystemBackend({
+    rootDir: globalSkillsRoot,
+    virtualMode: true,
+  });
+
+  const skillCachePrefix = `/${SYSTEM_SKILL_CACHE_DIRNAME}/`;
+  const skillCacheExact = `/${SYSTEM_SKILL_CACHE_DIRNAME}`;
+  const normalizedGlobalRoot = globalSkillsRoot.replace(/\\/g, '/');
+
+  // 1. 拦截 read 方法
+  const originalRead = backend.read.bind(backend);
+  backend.read = async (filePath: string, offset?: number, limit?: number) => {
+    if (filePath.startsWith(skillCachePrefix)) {
+      const subPath = filePath.slice(skillCachePrefix.length - 1);
+      return skillsBackend.read(subPath, offset, limit);
+    }
+    return originalRead(filePath, offset, limit);
+  };
+
+  // 2. 拦截 readRaw 方法
+  const originalReadRaw = backend.readRaw.bind(backend);
+  backend.readRaw = async (filePath: string) => {
+    if (filePath.startsWith(skillCachePrefix)) {
+      const subPath = filePath.slice(skillCachePrefix.length - 1);
+      return skillsBackend.readRaw(subPath);
+    }
+    return originalReadRaw(filePath);
+  };
+
+  // 3. 拦截 ls 方法
+  const originalLs = backend.ls.bind(backend);
+  backend.ls = async (dirPath: string) => {
+    const normalizedDir = dirPath.endsWith('/') ? dirPath : `${dirPath}/`;
+    if (normalizedDir.startsWith(skillCachePrefix) || dirPath === skillCacheExact) {
+      const subPath = dirPath === skillCacheExact || normalizedDir === skillCachePrefix
+        ? '/'
+        : normalizedDir.slice(skillCachePrefix.length - 1);
+      const result = await skillsBackend.ls(subPath);
+      if (result.files) {
+        return {
+          files: result.files.map(file => ({
+            ...file,
+            path: `${skillCacheExact}${file.path.startsWith('/') ? file.path : `/${file.path}`}`,
+          })),
+        };
+      }
+      return result;
+    }
+    return originalLs(dirPath);
+  };
+
+  // 4. 拦截 glob 方法
+  const originalGlob = backend.glob.bind(backend);
+  backend.glob = async (pattern: string, searchPath: string = '/') => {
+    const normalizedSearch = searchPath.endsWith('/') ? searchPath : `${searchPath}/`;
+    if (normalizedSearch.startsWith(skillCachePrefix) || searchPath === skillCacheExact) {
+      const subSearch = searchPath === skillCacheExact || normalizedSearch === skillCachePrefix
+        ? '/'
+        : normalizedSearch.slice(skillCachePrefix.length - 1);
+      const result = await skillsBackend.glob(pattern, subSearch);
+      if (result.files) {
+        return {
+          files: result.files.map(file => ({
+            ...file,
+            path: `${skillCacheExact}${file.path.startsWith('/') ? file.path : `/${file.path}`}`,
+          })),
+        };
+      }
+      return result;
+    }
+    return originalGlob(pattern, searchPath);
+  };
+
+  // 5. 拦截 grep 方法
+  const originalGrep = backend.grep.bind(backend);
+  backend.grep = async (pattern: string, searchPath: string = '/') => {
+    const normalizedSearch = searchPath.endsWith('/') ? searchPath : `${searchPath}/`;
+    if (normalizedSearch.startsWith(skillCachePrefix) || searchPath === skillCacheExact) {
+      const subSearch = searchPath === skillCacheExact || normalizedSearch === skillCachePrefix
+        ? '/'
+        : normalizedSearch.slice(skillCachePrefix.length - 1);
+      const result = await skillsBackend.grep(pattern, subSearch);
+      if (result.matches) {
+        return {
+          matches: result.matches.map(match => ({
+            ...match,
+            path: `${skillCacheExact}${match.path.startsWith('/') ? match.path : `/${match.path}`}`,
+          })),
+        };
+      }
+      return result;
+    }
+    return originalGrep(pattern, searchPath);
+  };
+
+  // 6. 拦截 execute 方法（自动将 Shell 命令中的虚拟技能路径替换为宿主机物理绝对路径）
+  const originalExecute = backend.execute.bind(backend);
+  backend.execute = async (command: string) => {
+    let normalizedCommand = command;
+    if (normalizedCommand.includes(skillCachePrefix) || normalizedCommand.includes(skillCacheExact)) {
+      normalizedCommand = normalizedCommand
+        .split(skillCachePrefix)
+        .join(`${normalizedGlobalRoot}/`)
+        .split(skillCacheExact)
+        .join(normalizedGlobalRoot);
+    }
+    return originalExecute(normalizedCommand);
+  };
+
+  return () => {
+    backend.read = originalRead;
+    backend.readRaw = originalReadRaw;
+    backend.ls = originalLs;
+    backend.glob = originalGlob;
+    backend.grep = originalGrep;
+    backend.execute = originalExecute;
+  };
 }
 
 /**
@@ -1721,10 +1876,12 @@ export class DeepAgentExecutor implements AgentExecutor {
     const latestUserMessage = [...(taskContext?.messages ?? [])]
       .reverse()
       .find(message => message.role === 'user');
-    const fileWriteRequired = requiresFileWrite(latestUserMessage?.content, {
+    // 仅在 Craft 执行模式下要求物理文件与视频落盘交付；Plan（规划）与 Ask（问答）模式严格免除物理交付校验
+    const isExecutionCraftMode = context.task.mode === 'craft';
+    const fileWriteRequired = isExecutionCraftMode && requiresFileWrite(latestUserMessage?.content, {
       messages: taskContext?.messages,
     });
-    const videoGenerationRequired = requiresVideoGeneration(latestUserMessage?.content, context.task.skillIds);
+    const videoGenerationRequired = isExecutionCraftMode && requiresVideoGeneration(latestUserMessage?.content, context.task.skillIds);
 
     const backendRootDir = primaryWorkspace?.path ?? process.cwd();
     const workspaceName = primaryWorkspace?.name ?? path.basename(path.resolve(backendRootDir));
@@ -2340,13 +2497,14 @@ export class DeepAgentExecutor implements AgentExecutor {
       const hasEffectiveFileDelivery = hasSuccessfulRequiredFileWrite || actualDeliveredPaths.length > 0;
 
       const deliveryValidationMessages: string[] = [];
-      if (fileWriteRequired && !hasSkillConfigurationIssue && !hasEffectiveFileDelivery) {
+      // 仅在 Craft 执行模式下执行物理交付校验；Plan（规划）与 Ask（问答）模式严格免除落盘检查
+      if (context.task.mode === 'craft' && fileWriteRequired && !hasSkillConfigurationIssue && !hasEffectiveFileDelivery) {
         // 文件未写入且未生成任何有效产物时作为正常对话结束，避免将可重试的交付校验标记为运行异常。
         deliveryValidationMessages.push(
           '本轮未能确认文件已成功生成或保存：未检测到有效的文件生成或写入结果。请检查工具执行结果后重试。',
         );
       }
-      if (videoGenerationRequired && !hasSkillConfigurationIssue && !hasSuccessfulVideoGeneration) {
+      if (context.task.mode === 'craft' && videoGenerationRequired && !hasSkillConfigurationIssue && !hasSuccessfulVideoGeneration) {
         // 视频生成未获得有效凭据时同样正常回复，防止外层将其展示为异常堆栈。
         deliveryValidationMessages.push(
           '本轮未能确认视频已成功生成：自动纠偏后仍未获得有效的视频任务 ID、视频 URL 或视频工具成功结果。请稍后重试。',
@@ -2440,9 +2598,20 @@ export class DeepAgentExecutor implements AgentExecutor {
 
       // 9. 结合任务模式完成当前 Run 记录
       if (context.task.mode === 'plan') {
+        // Plan 模式方案内容提取：若存在多段流式输出，聚合所有非空文本片段作为完整方案，避免方案被切分截断
+        let planFullContent = completedMessage;
+        if (accumulatedMessagesMap.size > 1) {
+          const allSegments = Array.from(accumulatedMessagesMap.values())
+            .map(text => normalizeSandboxOutputPaths(text, backendRootDir, containerWorkspaceRoot).trim())
+            .filter(text => text.length > 0);
+          const merged = allSegments.join('\n\n');
+          if (merged.length > planFullContent.length) {
+            planFullContent = merged;
+          }
+        }
         await this.appService.completeRuntimeRunWithPlanApproval(
           context.run.id,
-          completedMessage,
+          planFullContent,
           finalMetadata,
           intermediateMessages,
         );
@@ -2615,13 +2784,9 @@ export class DeepAgentExecutor implements AgentExecutor {
             picked = { source: skillDir, cachedPath: virtualPath, virtualPath };
           }
         } else {
-          const cachedPath = await mirrorSkillIntoBackend(rootDir, skillDir, skillId);
-          if (cachedPath) {
-            const virtualPath = this.toBackendVirtualPath(rootDir, cachedPath);
-            if (virtualPath) {
-              picked = { source: skillDir, cachedPath, virtualPath };
-            }
-          }
+          // 本地模式通过 LocalShellBackend 就地拦截器直接读取宿主机全局技能，无需向工作区物理复制
+          const virtualPath = `/${SYSTEM_SKILL_CACHE_DIRNAME}/${skillId}`;
+          picked = { source: skillDir, cachedPath: skillDir, virtualPath };
         }
       }
 
@@ -2709,12 +2874,16 @@ export class DeepAgentExecutor implements AgentExecutor {
     workspaceId?: string,
     signal?: AbortSignal,
   ) {
+    // 无论是本地模式还是 Docker 沙箱模式，执行前均安全清理宿主机工作区遗留的历史技能缓存，恢复干净工作区
+    await cleanupLegacyWorkspaceSkillCache(rootDir);
+
     if (context.task.permissionMode === 'full_access') {
       const backend = await LocalShellBackend.create({
         rootDir,
         virtualMode: true,
       });
       const restoreRuntimeProvisioningGuard = installWorkspaceRuntimeProvisioningGuard(backend);
+      const restoreSkillGuard = installWorkspaceSkillVirtualPathGuard(backend, getGlobalSkillsRoot());
       console.debug('[DeepAgentBackend] 创建完全访问权限后端 LocalShellBackend', {
         runId: context.run.id,
         taskId: context.task.id,
@@ -2740,7 +2909,10 @@ export class DeepAgentExecutor implements AgentExecutor {
         localArtifactBaseline: await captureLocalArtifactMetadataSnapshot(rootDir),
         disposeBackend: true,
         releaseSandbox: undefined,
-        restoreBackend: restoreRuntimeProvisioningGuard,
+        restoreBackend: () => {
+          restoreSkillGuard();
+          restoreRuntimeProvisioningGuard();
+        },
       };
     }
 
