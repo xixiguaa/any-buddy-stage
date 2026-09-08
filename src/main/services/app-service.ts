@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { shell, dialog } from 'electron'
+import electron, { shell, dialog } from 'electron'
+
+const electronApp = electron?.app || (electron as unknown as { app?: typeof electron.app })?.app
 import { existsSync, readFileSync, mkdirSync, readdirSync } from 'node:fs'
 import { copyFile, readFile, rm, stat, writeFile, mkdir } from 'node:fs/promises'
 import path, { join } from 'node:path'
@@ -240,13 +242,49 @@ export class AppService {
   }
 
   /**
+   * 解析应用内置或随包分发的技能目录物理路径
+   */
+  private getBuiltinSkillsRoot(): string | null {
+    const candidates: string[] = []
+
+    // 1. 打包环境下，优先从 process.resourcesPath 读取 extraResource 复制进来的 skills 目录
+    if (process.resourcesPath) {
+      candidates.push(join(process.resourcesPath, 'skills'))
+    }
+
+    // 2. 尝试从 Electron app.getAppPath() 路径检索（兼容开发与打包环境）
+    try {
+      if (electronApp?.getAppPath) {
+        const appPath = electronApp.getAppPath()
+        candidates.push(join(appPath, 'docs', 'skills'))
+        candidates.push(join(appPath, 'resources', 'skills'))
+      }
+    } catch {
+      // 忽略非 Electron 测试环境调用错误
+    }
+
+    // 3. 当前工作目录下的 docs/skills 或 resources/skills
+    candidates.push(join(process.cwd(), 'docs', 'skills'))
+    candidates.push(join(process.cwd(), 'resources', 'skills'))
+
+    for (const candidate of candidates) {
+      if (existsSync(candidate)) {
+        return candidate
+      }
+    }
+
+    return null
+  }
+
+  /**
    * 自动恢复并更新应用内置技能包至 ~/.stclaw/skills
+   * 若配置目录下已有同名技能，直接将其覆盖掉，确保为最新版本
    */
   private async ensureDefaultSkills() {
     const userSkillsRoot = join(os.homedir(), CONFIG_DIR_NAME, 'skills')
-    const resourcesSkillsRoot = join(process.cwd(), 'resources', 'skills')
+    const resourcesSkillsRoot = this.getBuiltinSkillsRoot()
 
-    if (!existsSync(resourcesSkillsRoot)) {
+    if (!resourcesSkillsRoot || !existsSync(resourcesSkillsRoot)) {
       return
     }
 
@@ -256,19 +294,20 @@ export class AppService {
       }
 
       const entries = readdirSync(resourcesSkillsRoot, { withFileTypes: true })
+      const { cp } = await import('node:fs/promises')
+
       for (const entry of entries) {
         if (entry.isDirectory()) {
           const skillId = entry.name
           const srcDir = join(resourcesSkillsRoot, skillId)
           const targetDir = join(userSkillsRoot, skillId)
 
-          // 若用户技能目录下缺失 SKILL.md，则自动装载
-          if (!existsSync(join(targetDir, 'SKILL.md'))) {
-            await mkdir(targetDir, { recursive: true })
-            const { cp } = await import('node:fs/promises')
-            await cp(srcDir, targetDir, { recursive: true })
-            console.log(`[AppService] 已自动水合内置技能: ${skillId}`)
+          // 若配置目录下已有该技能，将原来的 skills 彻底删除并覆盖更新
+          if (existsSync(targetDir)) {
+            await rm(targetDir, { recursive: true, force: true })
           }
+          await cp(srcDir, targetDir, { recursive: true })
+          console.log(`[AppService] 已自动覆盖水合内置技能: ${skillId}`)
         }
       }
     } catch (error) {

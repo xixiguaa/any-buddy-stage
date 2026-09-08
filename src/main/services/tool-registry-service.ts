@@ -2,8 +2,8 @@ import type { AppService } from './app-service.js'
 import type { AgentToolCall, ToolDefinition, ToolExecutionContext, ToolExecutionResult } from './agent-runtime-types.js'
 import { z } from 'zod'
 
-// Jina AI 搜索请求超时时间 (10 秒)
-const SEARCH_TIMEOUT_MS = 10000
+// Tavily AI 请求超时时间 (15 秒)
+const SEARCH_TIMEOUT_MS = 15000
 
 /** 规范化后的单个搜索结果项 */
 type SearchResultItem = {
@@ -13,25 +13,38 @@ type SearchResultItem = {
   sourceTime: string | null
 }
 
-/** Jina AI 官方 API 响应单项结构 */
-type JinaSearchItem = {
+/** Tavily AI Search 响应单项结构 */
+type TavilySearchItem = {
   title?: string
   url?: string
   content?: string
-  description?: string
-  snippet?: string
-  publishedTime?: string | null
-  timestamp?: string | null
+  raw_content?: string | null
+  score?: number
   published_date?: string | null
 }
 
-/** Jina AI 官方 API 响应整体结构 */
-type JinaSearchResponse = {
-  code?: number
-  status?: number
-  data?: JinaSearchItem[]
-  results?: JinaSearchItem[]
-  readableContent?: string
+/** Tavily AI Search 响应整体结构 */
+type TavilySearchResponse = {
+  query?: string
+  answer?: string | null
+  results?: TavilySearchItem[]
+}
+
+/** Tavily AI Extract 响应单项结构 */
+type TavilyExtractItem = {
+  url?: string
+  title?: string
+  raw_content?: string
+  content?: string
+  images?: string[]
+  favicon?: string
+}
+
+/** Tavily AI Extract 响应整体结构 */
+type TavilyExtractResponse = {
+  results?: TavilyExtractItem[]
+  failed_results?: Array<{ url: string; error: string }>
+  data?: TavilyExtractItem[]
 }
 
 /** 规范化搜索查询关键词：若参数为空则退回使用任务标题作为关键词 */
@@ -107,10 +120,10 @@ function finalizeResults(rawResults: SearchResultItem[], domains: string[], maxR
 }
 
 /**
- * 请求 Jina AI Search API (s.jina.ai) 获取搜索结果与正文摘录
+ * 请求 Tavily Search API (https://api.tavily.com/search) 获取联网搜索结果与 AI 总结
  */
-async function searchViaJina(
-  apiKey: string | undefined,
+async function searchViaTavily(
+  apiKey: string,
   query: string,
   domains: string[],
   maxResults: number,
@@ -119,57 +132,46 @@ async function searchViaJina(
   const timeout = setTimeout(() => controller.abort(), SEARCH_TIMEOUT_MS)
 
   try {
-    const headers: Record<string, string> = {
-      Accept: 'application/json',
-      'X-Timeout': '10',
+    const body: Record<string, unknown> = {
+      api_key: apiKey,
+      query,
+      search_depth: 'basic',
+      max_results: maxResults,
+      include_answer: true,
     }
 
-    if (apiKey) {
-      headers.Authorization = `Bearer ${apiKey}`
+    if (domains.length > 0) {
+      body.include_domains = domains
     }
 
-    // Jina AI Search 官方搜索入口为 https://s.jina.ai/<query>
-    const targetUrl = `https://s.jina.ai/${encodeURIComponent(query)}`
-    const response = await fetch(targetUrl, {
-      method: 'GET',
-      headers,
+    // 调用 Tavily 官方搜索端点
+    const response = await fetch('https://api.tavily.com/search', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
       signal: controller.signal,
     })
 
     if (!response.ok) {
       const errText = await response.text().catch(() => '')
-      throw new Error(`Jina 搜索请求失败 (HTTP ${response.status}): ${errText || response.statusText}`)
+      throw new Error(`Tavily 搜索请求失败 (HTTP ${response.status}): ${errText || response.statusText}`)
     }
 
-    const payload = (await response.json()) as JinaSearchResponse | JinaSearchItem[]
-
-    // 兼容处理不同的响应数据包裹格式 (payload.data / payload.results / payload 数组)
-    const rawList: JinaSearchItem[] = Array.isArray(payload)
-      ? payload
-      : Array.isArray(payload.data)
-        ? payload.data
-        : Array.isArray(payload.results)
-          ? payload.results
-          : []
+    const payload = (await response.json()) as TavilySearchResponse
+    const rawList = payload.results ?? []
 
     const rawResults: SearchResultItem[] = rawList
       .filter(item => typeof item.url === 'string' && typeof item.title === 'string')
       .map(item => {
         const snippetContent = typeof item.content === 'string' && item.content.trim()
           ? item.content.trim()
-          : typeof item.description === 'string' && item.description.trim()
-            ? item.description.trim()
-            : typeof item.snippet === 'string' && item.snippet.trim()
-              ? item.snippet.trim()
-              : item.title!.trim()
+          : item.title!.trim()
 
-        const time = (typeof item.publishedTime === 'string' && item.publishedTime.trim())
-          ? item.publishedTime.trim()
-          : (typeof item.timestamp === 'string' && item.timestamp.trim())
-            ? item.timestamp.trim()
-            : (typeof item.published_date === 'string' && item.published_date.trim())
-              ? item.published_date.trim()
-              : null
+        const time = typeof item.published_date === 'string' && item.published_date.trim()
+          ? item.published_date.trim()
+          : null
 
         return {
           title: item.title!.trim(),
@@ -181,16 +183,18 @@ async function searchViaJina(
       .filter(item => item.title && item.url)
 
     const { results, audit } = finalizeResults(rawResults, domains, maxResults)
-    const summaryHeader = `通过 Jina AI 成功检索到 ${results.length} 条关于 "${query}" 的网页结果。`
+    const summaryHeader = `通过 Tavily AI 成功检索到 ${results.length} 条关于 "${query}" 的网页结果。`
+    const answerSnippet = payload.answer ? `\nAI 总结: ${payload.answer}` : ''
 
     return {
-      summary: summaryHeader,
+      summary: `${summaryHeader}${answerSnippet}`,
       data: {
         enabled: true,
-        provider: 'jina',
+        provider: 'tavily',
         query,
         domains,
         maxResults,
+        answer: payload.answer ?? null,
         results,
         audit,
       },
@@ -198,10 +202,10 @@ async function searchViaJina(
   } catch (error) {
     const errorMessage = toErrorMessage(error)
     return {
-      summary: `Jina 联网搜索失败: ${errorMessage}`,
+      summary: `Tavily 联网搜索失败: ${errorMessage}`,
       data: {
         enabled: true,
-        provider: 'jina',
+        provider: 'tavily',
         query,
         domains,
         maxResults,
@@ -214,78 +218,77 @@ async function searchViaJina(
   }
 }
 
-/** Jina AI Reader 单页响应结构 */
-type JinaReaderResponse = {
-  code?: number
-  status?: number
-  data?: {
-    title?: string
-    url?: string
-    content?: string
-    description?: string
-    publishedTime?: string | null
-  }
-  title?: string
-  content?: string
-}
-
 /**
- * 请求 Jina AI Reader API (r.jina.ai) 抓取单网页全文并转为 LLM 友好的 Markdown
+ * 请求 Tavily Extract API (https://api.tavily.com/extract) 抓取单网页全文并转为干净 Markdown
  */
-async function readViaJina(
-  apiKey: string | undefined,
+async function extractViaTavily(
+  apiKey: string,
   url: string,
 ): Promise<ToolExecutionResult> {
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), SEARCH_TIMEOUT_MS)
 
   try {
-    const headers: Record<string, string> = {
-      Accept: 'application/json',
-      'X-Timeout': '15',
-      'X-With-Generated-Alt': 'true',
+    const body = {
+      api_key: apiKey,
+      urls: [url.trim()],
     }
 
-    if (apiKey) {
-      headers.Authorization = `Bearer ${apiKey}`
-    }
-
-    // Jina AI Reader 官方单页提取入口为 https://r.jina.ai/<url>
-    const targetUrl = `https://r.jina.ai/${url.trim()}`
-    const response = await fetch(targetUrl, {
-      method: 'GET',
-      headers,
+    // 调用 Tavily 官方网页提取端点
+    const response = await fetch('https://api.tavily.com/extract', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
       signal: controller.signal,
     })
 
     if (!response.ok) {
       const errText = await response.text().catch(() => '')
-      throw new Error(`Jina 网页抓取失败 (HTTP ${response.status}): ${errText || response.statusText}`)
+      throw new Error(`Tavily 网页抓取失败 (HTTP ${response.status}): ${errText || response.statusText}`)
     }
 
-    const payload = (await response.json()) as JinaReaderResponse
-    const title = payload.data?.title || payload.title || url
-    const content = payload.data?.content || payload.content || ''
-    const description = payload.data?.description || ''
+    const payload = (await response.json()) as TavilyExtractResponse | TavilyExtractItem[]
+    
+    // 兼容返回格式（对象或数组）
+    const items: TavilyExtractItem[] = Array.isArray(payload)
+      ? payload
+      : Array.isArray(payload.results)
+        ? payload.results
+        : Array.isArray(payload.data)
+          ? payload.data
+          : []
+
+    const firstItem = items[0]
+    if (!firstItem) {
+      // 检查是否有失败记录
+      const failed = (!Array.isArray(payload) && payload.failed_results?.[0])
+        ? payload.failed_results[0].error
+        : '未获取到有效正文'
+      throw new Error(`网页正文提取失败: ${failed}`)
+    }
+
+    const title = firstItem.title || url
+    const content = (firstItem.raw_content || firstItem.content || '').trim()
 
     return {
       summary: `成功抓取网页「${title}」内容（约 ${content.length} 字符）。`,
       data: {
         enabled: true,
-        provider: 'jina_reader',
+        provider: 'tavily_extract',
         url,
         title,
-        description,
         content,
       },
     }
   } catch (error) {
     const errorMessage = toErrorMessage(error)
     return {
-      summary: `Jina 网页抓取失败: ${errorMessage}`,
+      summary: `Tavily 网页抓取失败: ${errorMessage}`,
       data: {
         enabled: true,
-        provider: 'jina_reader',
+        provider: 'tavily_extract',
         url,
         error: errorMessage,
       },
@@ -300,8 +303,8 @@ async function readViaJina(
  * 
  * 核心职责：
  * 1. 注册并维护除 DeepAgents 内置工具（文件系统/Shell）之外的项目拓展工具白名单。
- * 2. 提供 `web_search` 联网搜索工具（基于 Jina AI Search API：s.jina.ai）。
- * 3. 提供 `read_web_page` 单网页精读抓取工具（基于 Jina AI Reader API：r.jina.ai）。
+ * 2. 提供 `web_search` 联网搜索工具（基于 Tavily AI Search API）。
+ * 3. 提供 `read_web_page` 单网页精读抓取工具（基于 Tavily AI Extract API）。
  */
 export class ToolRegistryService {
   private readonly tools = new Map<ToolDefinition['name'], ToolDefinition>()
@@ -328,7 +331,7 @@ export class ToolRegistryService {
     this.register({
       name: 'web_search',
       connectorId: 'web-search',
-      description: 'Searches the public web for real-time information, weather, news, documentation, or facts using Jina AI Search (s.jina.ai). Returns ranked search results with snippets. Always prefer using these snippets to answer simple factual queries directly.',
+      description: 'Searches the public web for real-time information, weather, news, documentation, or facts using Tavily AI Search. Returns ranked search results with snippets and an AI-generated summary. Always prefer using these snippets to answer simple factual queries directly.',
       inputSchema: z.object({
         query: z.string().trim().min(1).optional().describe('Search query. Omit to fall back to the current task title.'),
         domains: z.array(z.string().trim().min(1)).max(10).optional().describe('Optional domain allowlist, for example ["openai.com", "github.com"].'),
@@ -347,15 +350,25 @@ export class ToolRegistryService {
           }
         }
 
-        // 2. 获取 Jina API Key（优先使用设置项，其次环境变量；未配置时使用免 Key 模式）
-        const jinaApiKey = (context.settings.jinaApiKey || process.env.JINA_API_KEY || '').trim()
+        // 2. 获取 Tavily API Key（优先读取设置项，其次环境变量）
+        const tavilyApiKey = (context.settings.tavilyApiKey || process.env.TAVILY_API_KEY || '').trim()
+        if (!tavilyApiKey) {
+          return {
+            summary: 'Tavily API Key 未配置。请前往“系统设置”页面填入 Tavily API Key（可前往 https://tavily.com 免费获取每月 1,000 次调用额度）。',
+            data: {
+              enabled: false,
+              reason: 'missing_tavily_api_key',
+              hint: '请在设置中配置 Tavily API Key 后重试。',
+            },
+          }
+        }
 
         const query = normalizeSearchQuery(args.query, context.task.title)
         const domains = normalizeDomains(args.domains)
         const maxResults = normalizeMaxResults(args.maxResults)
 
-        // 3. 发起 Jina 搜索请求
-        return searchViaJina(jinaApiKey || undefined, query, domains, maxResults)
+        // 3. 发起 Tavily 搜索请求
+        return searchViaTavily(tavilyApiKey, query, domains, maxResults)
       },
     })
 
@@ -363,7 +376,7 @@ export class ToolRegistryService {
     this.register({
       name: 'read_web_page',
       connectorId: 'web-search',
-      description: 'Fetches full-text content from a specific public webpage URL using Jina AI Reader (r.jina.ai). CRITICAL RULE: DO NOT use this tool for simple queries (like weather, quick facts, news summaries, or definitions) where web_search snippets are already sufficient. ONLY use this tool when: 1) The user explicitly provides a webpage URL to read/summarize, OR 2) Deep analysis of a long-form article or technical documentation is strictly needed.',
+      description: 'Fetches full-text content from a specific public webpage URL using Tavily AI Extract. CRITICAL RULE: DO NOT use this tool for simple queries (like weather, quick facts, news summaries, or definitions) where web_search snippets are already sufficient. ONLY use this tool when: 1) The user explicitly provides a webpage URL to read/summarize, OR 2) Deep analysis of a long-form article or technical documentation is strictly needed.',
       inputSchema: z.object({
         url: z.string().trim().min(1).describe('The full HTTP or HTTPS URL of the web page to read (e.g. "https://docs.github.com/...").'),
       }).passthrough(),
@@ -391,11 +404,21 @@ export class ToolRegistryService {
           }
         }
 
-        // 2. 获取 Jina API Key
-        const jinaApiKey = (context.settings.jinaApiKey || process.env.JINA_API_KEY || '').trim()
+        // 2. 获取 Tavily API Key
+        const tavilyApiKey = (context.settings.tavilyApiKey || process.env.TAVILY_API_KEY || '').trim()
+        if (!tavilyApiKey) {
+          return {
+            summary: 'Tavily API Key 未配置。请前往“系统设置”页面填入 Tavily API Key（可前往 https://tavily.com 免费获取每月 1,000 次调用额度）。',
+            data: {
+              enabled: false,
+              reason: 'missing_tavily_api_key',
+              hint: '请在设置中配置 Tavily API Key 后重试。',
+            },
+          }
+        }
 
-        // 3. 发起 Jina Reader 抓取请求
-        return readViaJina(jinaApiKey || undefined, rawUrl)
+        // 3. 发起 Tavily Extract 抓取请求
+        return extractViaTavily(tavilyApiKey, rawUrl)
       },
     })
   }

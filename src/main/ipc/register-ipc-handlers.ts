@@ -5,7 +5,7 @@ import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { IPC_CHANNELS } from '../../shared/ipc.js'
-import type { IpcResult, WorkspaceArtifact } from '../../shared/types.js'
+import type { IpcResult, WorkspaceArtifact, LocalSkillItem } from '../../shared/types.js'
 import { CONFIG_DIR_NAME } from '../../shared/constants.js'
 import { toIpcError } from './serialize-error.js'
 import type { AppService } from '../services/app-service.js'
@@ -23,28 +23,75 @@ function fail(error: unknown): IpcResult<never> {
   return { ok: false, error: toIpcError(error) }
 }
 
-async function listLocalSkills() {
-  const skillRoots = [path.join(os.homedir(), CONFIG_DIR_NAME, 'skills')]
-  const names = new Set<string>()
+/**
+ * 从 SKILL.md 文件内容中提取技能描述 (description)
+ */
+function extractSkillDescription(content: string): string {
+  // 1. 优先尝试提取 YAML frontmatter 中的 description 字段
+  const frontmatterMatch = content.match(/^---\r?\n([\s\S]*?)\r?\n---/)
+  if (frontmatterMatch) {
+    const frontmatter = frontmatterMatch[1]
+    const descMatch = frontmatter.match(/description:\s*([^\r\n]+(?:\r?\n[ \t]+[^\r\n]+)*)/i)
+    if (descMatch && descMatch[1]) {
+      let desc = descMatch[1]
+        .split(/\r?\n/)
+        .map(line => line.trim())
+        .join(' ')
+        .trim()
+      // 清理 YAML 标量修饰符与两侧引号
+      desc = desc.replace(/^[>|][+-]?\s*/, '')
+      desc = desc.replace(/^[\"']|[\"']$/g, '').trim()
+      if (desc) return desc
+    }
+  }
+
+  // 2. 兜底策略：取正文中第一个非空、非标题(#)的段落文本
+  const lines = content.split(/\r?\n/)
+  let inFrontmatter = false
+  for (const line of lines) {
+    const trimmed = line.trim()
+    if (trimmed === '---') {
+      inFrontmatter = !inFrontmatter
+      continue
+    }
+    if (inFrontmatter || !trimmed) continue
+    if (trimmed.startsWith('#')) continue
+    return trimmed.slice(0, 200)
+  }
+
+  return ''
+}
+
+/**
+ * 列出所有已识别的本地技能及其描述
+ */
+async function listLocalSkills(): Promise<LocalSkillItem[]> {
+  const userSkillsRoot = path.join(os.homedir(), CONFIG_DIR_NAME, 'skills')
+  const workspaceDocsSkills = path.resolve(process.cwd(), 'docs', 'skills')
+  // 扫描系统用户目录与当前工作区 docs/skills 目录
+  const skillRoots = [userSkillsRoot, workspaceDocsSkills]
+  const skillMap = new Map<string, LocalSkillItem>()
 
   for (const skillsRoot of skillRoots) {
     try {
       const entries = await fs.readdir(skillsRoot, { withFileTypes: true })
-      const rootNames = await Promise.all(entries
-        .filter(entry => entry.isDirectory())
-        .map(async entry => {
-          const skillFile = path.join(skillsRoot, entry.name, 'SKILL.md')
-          try {
-            await fs.access(skillFile)
-            return entry.name
-          } catch {
-            return null
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue
+        const skillName = entry.name
+        const skillFile = path.join(skillsRoot, skillName, 'SKILL.md')
+        try {
+          const fileContent = await fs.readFile(skillFile, 'utf-8')
+          const description = extractSkillDescription(fileContent)
+          // 若已有该技能且新提取的描述为空，则保留已有；否则存入或补充描述
+          const existing = skillMap.get(skillName)
+          if (!existing || (!existing.description && description)) {
+            skillMap.set(skillName, {
+              name: skillName,
+              description,
+            })
           }
-        }))
-
-      for (const name of rootNames) {
-        if (name) {
-          names.add(name)
+        } catch {
+          // 该目录下无 SKILL.md，跳过
         }
       }
     } catch {
@@ -52,7 +99,7 @@ async function listLocalSkills() {
     }
   }
 
-  return Array.from(names).sort((left, right) => left.localeCompare(right))
+  return Array.from(skillMap.values()).sort((left, right) => left.name.localeCompare(right.name))
 }
 
 export function registerIpcHandlers(appService: AppService) {

@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Empty, Spin, Tabs, Table, Tooltip } from 'antd'
-import { renderAsync as renderDocx } from 'docx-preview'
 import * as XLSX from 'xlsx'
 import * as pdfjsLib from 'pdfjs-dist'
 
@@ -21,11 +20,15 @@ import {
   ChevronRight,
   Music,
   Video,
+  Presentation,
 } from 'lucide-react'
 import type { WorkspaceArtifact } from '../../../shared/types.js'
 import { rendererApi } from '../../api/bridge.js'
 import { renderMarkdown } from '../../utils/markdown.js'
 import { useTaskDetail } from './TaskDetailContext.js'
+import XlsxViewer from '../../components/preview/XlsxViewer.js'
+import PptxViewer from '../../components/preview/PptxViewer.js'
+import DocxViewer from '../../components/preview/DocxViewer.js'
 
 /**
  * 根据文件扩展名返回对应的图标与醒目配色
@@ -37,6 +40,9 @@ function getFileIcon(extension: string) {
   }
   if (['xlsx', 'xls', 'csv'].includes(ext)) {
     return <FileSpreadsheet size={16} style={{ color: '#16a34a' }} />
+  }
+  if (['pptx', 'ppt'].includes(ext)) {
+    return <Presentation size={16} style={{ color: '#ea580c' }} />
   }
   if (['pdf'].includes(ext)) {
     return <FileText size={16} style={{ color: '#dc2626' }} />
@@ -70,194 +76,24 @@ function base64ToArrayBuffer(base64: string): ArrayBuffer {
 }
 
 /**
- * DOCX 格式文件渲染组件 (使用 docx-preview)
+ * DOCX 格式文件渲染组件 (使用升级后的 DocxViewer，支持自适应缩放与缩放控制)
  */
 function DocxPreviewer({ file }: { file: WorkspaceArtifact }) {
-  const containerRef = useRef<HTMLDivElement>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    let active = true
-    setLoading(true)
-    setError(null)
-
-    async function loadDocx() {
-      try {
-        const res = await rendererApi.workspace.readFile(file.absolutePath, 'base64')
-        if (!res.ok) {
-          throw new Error(res.error.message)
-        }
-        const buffer = base64ToArrayBuffer(res.data)
-        if (containerRef.current && active) {
-          containerRef.current.innerHTML = ''
-          await renderDocx(buffer, containerRef.current, undefined, {
-            inWrapper: true,
-            ignoreWidth: false,
-            ignoreHeight: false,
-            experimental: true,
-          })
-        }
-      } catch (err) {
-        if (active) {
-          setError(err instanceof Error ? err.message : '无法解析 DOCX 文档')
-        }
-      } finally {
-        if (active) {
-          setLoading(false)
-        }
-      }
-    }
-
-    loadDocx()
-    return () => {
-      active = false
-    }
-  }, [file.absolutePath])
-
-  return (
-    <div style={{ position: 'relative', width: '100%', height: '100%', background: '#f8fafc' }}>
-      {/* 加载时也保留 DOCX 容器，避免异步渲染时 ref 尚未挂载。 */}
-      <div
-        ref={containerRef}
-        style={{
-          width: '100%',
-          height: '100%',
-          overflow: 'auto',
-          padding: '16px',
-          boxSizing: 'border-box',
-        }}
-      />
-      {loading && (
-        <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', padding: '40px' }}>
-          <Spin tip="正在渲染 DOCX 文档..." />
-        </div>
-      )}
-      {error && (
-        <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', padding: '40px', background: '#f8fafc' }}>
-          <Empty description={`DOCX 预览失败: ${error}`} />
-        </div>
-      )}
-    </div>
-  )
+  return <DocxViewer file={file} />
 }
 
 /**
- * XLSX 格式文件渲染组件 (使用 xlsx / SheetJS + AntD Table)
+ * XLSX 格式文件渲染组件 (使用升级后的 XlsxViewer，杜绝数据列丢失与首行大标题截断)
  */
 function XlsxPreviewer({ file }: { file: WorkspaceArtifact }) {
-  const [loading, setLoading] = useState(true)
-  const [sheets, setSheets] = useState<{ name: string; columns: any[]; data: any[] }[]>([])
-  const [activeSheet, setActiveSheet] = useState<string>('')
-  const [error, setError] = useState<string | null>(null)
+  return <XlsxViewer file={file} />
+}
 
-  useEffect(() => {
-    let active = true
-    setLoading(true)
-    setError(null)
-
-    async function loadXlsx() {
-      try {
-        const res = await rendererApi.workspace.readFile(file.absolutePath, 'base64')
-        if (!res.ok) {
-          throw new Error(res.error.message)
-        }
-        const workbook = XLSX.read(res.data, { type: 'base64' })
-        const parsedSheets = workbook.SheetNames.map((sheetName) => {
-          const worksheet = workbook.Sheets[sheetName]
-          const jsonRows = XLSX.utils.sheet_to_json<unknown[]>(worksheet, { header: 1 })
-          if (jsonRows.length === 0) {
-            return { name: sheetName, columns: [], data: [] }
-          }
-          const headerRow = (jsonRows[0] as unknown[]) || []
-          const columns = headerRow.map((col, index) => {
-            const title = String(col ?? `列 ${index + 1}`)
-            return {
-              title,
-              dataIndex: `col_${index}`,
-              key: `col_${index}`,
-              ellipsis: true,
-            }
-          })
-
-          const data = jsonRows.slice(1).map((rowArray: any, rowIndex: number) => {
-            const rowObj: Record<string, unknown> = { key: `row_${rowIndex}` }
-            headerRow.forEach((_, colIndex) => {
-              rowObj[`col_${colIndex}`] = rowArray?.[colIndex] ?? ''
-            })
-            return rowObj
-          })
-
-          return { name: sheetName, columns, data }
-        })
-
-        if (active) {
-          setSheets(parsedSheets)
-          if (parsedSheets.length > 0) {
-            setActiveSheet(parsedSheets[0].name)
-          }
-        }
-      } catch (err) {
-        if (active) {
-          setError(err instanceof Error ? err.message : '无法解析 Excel 表格')
-        }
-      } finally {
-        if (active) {
-          setLoading(false)
-        }
-      }
-    }
-
-    loadXlsx()
-    return () => {
-      active = false
-    }
-  }, [file.absolutePath])
-
-  if (loading) {
-    return (
-      <div style={{ display: 'grid', placeItems: 'center', height: '100%', padding: '40px' }}>
-        <Spin tip="正在解析 Excel 表格..." />
-      </div>
-    )
-  }
-
-  if (error) {
-    return (
-      <div style={{ display: 'grid', placeItems: 'center', height: '100%', padding: '40px' }}>
-        <Empty description={`Excel 预览失败: ${error}`} />
-      </div>
-    )
-  }
-
-  const currentSheetData = sheets.find((s) => s.name === activeSheet)
-
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', background: '#ffffff' }}>
-      {sheets.length > 1 && (
-        <div style={{ borderBottom: '1px solid #e2e8f0', padding: '0 16px', background: '#f8fafc' }}>
-          <Tabs
-            activeKey={activeSheet}
-            onChange={setActiveSheet}
-            items={sheets.map((s) => ({ key: s.name, label: s.name }))}
-            size="small"
-          />
-        </div>
-      )}
-      <div style={{ flex: 1, overflow: 'auto', padding: '12px' }}>
-        {currentSheetData && (
-          <Table
-            columns={currentSheetData.columns}
-            dataSource={currentSheetData.data}
-            pagination={{ pageSize: 50, showSizeChanger: true }}
-            size="small"
-            bordered
-            scroll={{ x: 'max-content' }}
-          />
-        )}
-      </div>
-    </div>
-  )
+/**
+ * PPTX 格式幻灯片渲染组件 (使用 pptx-viewer 原生 SVG/HTML 矢量引擎)
+ */
+function PptxPreviewer({ file }: { file: WorkspaceArtifact }) {
+  return <PptxViewer file={file} />
 }
 
 /**
@@ -805,6 +641,9 @@ function ArtifactFileViewer({ file }: { file: WorkspaceArtifact }) {
   }
   if (['xlsx', 'xls', 'csv'].includes(ext)) {
     return <XlsxPreviewer file={file} />
+  }
+  if (['pptx', 'ppt'].includes(ext)) {
+    return <PptxPreviewer file={file} />
   }
   if (['pdf'].includes(ext)) {
     return <PdfPreviewer file={file} />

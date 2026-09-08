@@ -430,11 +430,13 @@ test('captureLocalArtifactMetadataSnapshot 仅索引成果白名单且跳过代�
     await writeFile(path.join(tempDir, 'test.py'), 'print("hello")');
     await writeFile(path.join(tempDir, 'config.json'), '{}');
 
-    // 创建运行时目录内的文件（不应被索引）
+    // 创建运行时目录内的文件与框架超大输出临时文件（不应被索引）
     await mkdir(path.join(tempDir, 'venv', 'Lib'), { recursive: true });
     await writeFile(path.join(tempDir, 'venv', 'Lib', 'fake.docx'), 'fake docx');
     await mkdir(path.join(tempDir, 'env311'), { recursive: true });
     await writeFile(path.join(tempDir, 'env311', 'fake.xlsx'), 'fake xlsx');
+    await mkdir(path.join(tempDir, 'large_tool_results'), { recursive: true });
+    await writeFile(path.join(tempDir, 'large_tool_results', 'call_00_test.txt'), 'large tool logs');
 
     const snapshot = await captureLocalArtifactMetadataSnapshot(tempDir);
     const indexedPaths = Object.keys(snapshot).map(p => p.replace(/\\/g, '/'));
@@ -446,6 +448,7 @@ test('captureLocalArtifactMetadataSnapshot 仅索引成果白名单且跳过代�
     assert.equal(indexedPaths.includes('config.json'), false);
     assert.equal(indexedPaths.some(p => p.startsWith('venv/')), false);
     assert.equal(indexedPaths.some(p => p.startsWith('env311/')), false);
+    assert.equal(indexedPaths.some(p => p.startsWith('large_tool_results/')), false);
   } finally {
     await rm(tempDir, { recursive: true, force: true });
   }

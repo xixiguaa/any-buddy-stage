@@ -214,10 +214,10 @@ export type TaskRuntimePayload = TaskRuntimeSnapshotPayload | TaskRuntimePatchPa
 export type AppSettings = {
   networkEnabled: boolean
   webSearchEnabled: boolean
-  /** Jina AI Search/Reader API Key，未配置时将使用基础免 Key 模式 */
-  jinaApiKey?: string
-  /** 兼容历史配置的 Tavily API Key */
+  /** Tavily AI Search / Extract API Key（联网搜索与网页正文提取） */
   tavilyApiKey?: string
+  /** 兼容历史配置的 Jina AI Key */
+  jinaApiKey?: string
   maxConcurrentRuns: number
   defaultWorkspaceId?: string
   sandboxEnabled?: boolean
@@ -383,5 +383,13 @@ export interface WorkspaceArtifact {
   workspaceId?: string
   /** 所属工作区名称 */
   workspaceName?: string
+}
+
+/** 本地已扫描识别的技能项描述 */
+export interface LocalSkillItem {
+  /** 技能唯一目录名与标识 */
+  name: string
+  /** 技能功能描述（解析自对应 SKILL.md） */
+  description: string
 }
 

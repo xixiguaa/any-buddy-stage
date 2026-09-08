@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useCallback } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, useCallback } from 'react'
 import { createStclawClients } from '../api/clients.js'
 import { rendererApi } from '../api/bridge.js'
 import { Input, Select, Button, Space, Divider, Checkbox, Tooltip, Modal, Tag, Image, Badge } from 'antd'
@@ -21,7 +21,7 @@ import {
   PaperClipOutlined,
   CloseCircleFilled,
 } from '@ant-design/icons'
-import type { CreateTaskInput, ExpertPreset, ModelApiMode, ModelConfig, TaskAttachment, TaskDraft, WorkspaceSummary } from '../../shared/types.js'
+import type { CreateTaskInput, ExpertPreset, ModelApiMode, ModelConfig, TaskAttachment, TaskDraft, WorkspaceSummary, LocalSkillItem } from '../../shared/types.js'
 import { getExpertInitialPrompt, isExpertInitialPrompt } from '../../shared/prompts/index.js'
 import { DEFAULT_WORKSPACE_LABEL } from '../../shared/constants.js'
 import { useAppStore } from '../stores/app-store.js'
@@ -30,7 +30,100 @@ import { useNavigate } from 'react-router-dom'
 import CustomPopover from './Popover.js'
 /* 引入 TaskComposer 模块独立样式 */
 import './TaskComposer.scss'
-import FileAttachmentBlock from './FileAttachmentBlock.js'
+import FileAttachmentBlock, { isImageAttachment } from './FileAttachmentBlock.js'
+import SkillIcon from './SkillIcon.js'
+
+/** 浅比对两个字符串数组是否相同，避免对大体积 Base64 图片进行昂贵的 JSON.stringify */
+function areStringArraysEqual(a?: string[], b?: string[]): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+/** 比较附件列表是否相同（通过 id 和 length 比对） */
+function areAttachmentsEqual(a?: TaskAttachment[], b?: TaskAttachment[]): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i]?.id !== b[i]?.id) return false
+  }
+  return true
+}
+
+/**
+ * 独立的图片附件缩略图预览列表组件
+ * 使用 React.memo 隔离渲染，避免在输入框打字时导致图片区域频繁重渲染或闪烁
+ */
+const AttachedImageGallery = memo(function AttachedImageGallery({
+  images,
+  onRemove,
+}: {
+  images: string[]
+  onRemove: (index: number) => void
+}) {
+  if (images.length === 0) return null
+
+  return (
+    <div
+      style={{
+        display: 'flex',
+        flexWrap: 'wrap',
+        gap: '8px',
+        padding: '8px 12px',
+        background: '#ffffff',
+        borderRadius: '8px',
+        border: '1px solid #f1f5f9',
+        // 开启 CSS 硬件加速与渲染隔离，确保图片位图常驻 GPU 独立纹理层，避免输入框文字变动引发图层重绘
+        contain: 'paint layout',
+        transform: 'translateZ(0)',
+      }}
+    >
+      <Image.PreviewGroup>
+        {images.map((imgUrl, index) => (
+          <div
+            key={`img_${index}_${imgUrl.slice(0, 32)}`}
+            style={{
+              position: 'relative',
+              width: '64px',
+              height: '64px',
+              borderRadius: '8px',
+              flexShrink: 0,
+            }}
+          >
+            <Image
+              src={imgUrl}
+              width={64}
+              height={64}
+              style={{ objectFit: 'cover', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+            />
+            <CloseCircleFilled
+              onClick={(e) => {
+                e.stopPropagation()
+                onRemove(index)
+              }}
+              style={{
+                position: 'absolute',
+                top: '-6px',
+                right: '-6px',
+                fontSize: '16px',
+                color: '#ef4444',
+                background: '#ffffff',
+                borderRadius: '50%',
+                cursor: 'pointer',
+                zIndex: 10,
+              }}
+            />
+          </div>
+        ))}
+      </Image.PreviewGroup>
+    </div>
+  )
+})
 
 /** 是否在渲染层展示执行安全控制级别选择（当前默认完全访问权限，渲染层暂隐藏，保留全部逻辑与代码以便后续切回） */
 const SHOW_PERMISSION_SELECTOR = false
@@ -217,6 +310,42 @@ export default function TaskComposer({
   const [attachedImages, setAttachedImages] = useState<string[]>(draft?.attachedImages ?? [])
   const [attachments, setAttachments] = useState<TaskAttachment[]>(draft?.attachments ?? [])
   const fileInputRef = useRef<HTMLInputElement>(null)
+
+  // 记录当前组件绑定的 taskId，用于精准感知任务切换
+  const currentTaskIdRef = useRef<string | undefined>(draft?.taskId)
+  // 记录最近一次由本地向外派发的草稿快照，防止外部异步保存返回时触发反向覆盖和闪烁
+  const lastEmittedDraftRef = useRef<Omit<TaskDraft, 'taskId' | 'updatedAt'> | null>(null)
+  // 草稿自动保存的防抖定时器引用
+  const draftDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  // 稳定的图片与附件移除回调，配合 memo 组件防止打字时重渲染
+  const handleRemoveImage = useCallback((index: number) => {
+    setAttachedImages(prev => prev.filter((_, i) => i !== index))
+    // 同步清理 attachments 中的对应图片附件，避免幽灵残留
+    setAttachments(prev => {
+      let imageCounter = 0
+      return prev.filter(att => {
+        if (isImageAttachment(att)) {
+          const isTarget = imageCounter === index
+          imageCounter++
+          return !isTarget
+        }
+        return true
+      })
+    })
+  }, [])
+
+  const handleRemoveAttachment = useCallback((index: number) => {
+    setAttachments(prev => prev.filter((_, itemIndex) => itemIndex !== index))
+  }, [])
+
+  // 仅统计非图片文件的附件（图片统一在 attachedImages 预览画廊中展示与管理）
+  const nonImageAttachments = useMemo(() => {
+    return attachments.filter(att => !isImageAttachment(att))
+  }, [attachments])
+
+  // 总有效附件计数：图片预览数量 + 非图片文件数量
+  const totalAttachmentCount = attachedImages.length + nonImageAttachments.length
 
   /* 处理粘贴或拖拽的图片文件，图片仍使用 Base64 以兼容视觉模型。 */
   const handleFilesAdded = useCallback(async (files: FileList | File[]) => {
@@ -413,7 +542,7 @@ export default function TaskComposer({
   }, [scheduleCloseModeAndExpertPopovers, showModePopover, showRecentExperts])
 
   // 从本地 .agents/skills 目录加载技能列表
-  const [localSkills, setLocalSkills] = useState<string[]>([])
+  const [localSkills, setLocalSkills] = useState<LocalSkillItem[]>([])
   const [skillsLoaded, setSkillsLoaded] = useState(false)
   useEffect(() => {
     // 使用 STclaw API 客户端获取技能
@@ -429,7 +558,7 @@ export default function TaskComposer({
   const selectedSkillsList = useMemo(() => {
     const parsed = skills.split(',').map(s => s.trim()).filter(Boolean)
     if (!skillsLoaded) return parsed
-    return parsed.filter(s => localSkills.includes(s))
+    return parsed.filter(s => localSkills.some(item => item.name === s))
   }, [skills, localSkills, skillsLoaded])
 
   const selectedConnectorsList = useMemo(() => {
@@ -533,6 +662,54 @@ export default function TaskComposer({
       return
     }
 
+    const isTaskSwitched = draft.taskId !== currentTaskIdRef.current
+    if (isTaskSwitched) {
+      // 切换任务：更新追踪的 taskId 并清空防抖定时器，强制加载新任务草稿
+      currentTaskIdRef.current = draft.taskId
+      lastEmittedDraftRef.current = null
+      if (draftDebounceTimerRef.current) {
+        clearTimeout(draftDebounceTimerRef.current)
+        draftDebounceTimerRef.current = null
+      }
+      if (!hasAppliedInspirationRef.current) {
+        setMessage(draft.content)
+      }
+      if (draft.selectedMode) {
+        setMode(draft.selectedMode)
+      }
+      setSkills(draft.selectedSkillIds.join(', '))
+      setConnectors(draft.selectedConnectorIds.join(', '))
+      setActiveExpertId(draft.selectedExpertId ?? draft.selectedExpertIds?.[0])
+      setActiveExpertTeamId(draft.selectedExpertTeamId)
+      setAttachedImages(draft.attachedImages ?? [])
+      setAttachments(draft.attachments ?? [])
+      return
+    }
+
+    // 若本地处于防抖输入等待状态（即用户正在连续打字输入中），坚决不被外部旧草稿覆盖，防止文字跳动与闪烁
+    if (draftDebounceTimerRef.current) {
+      return
+    }
+
+    // 检查此更新是否为本地主动派发保存后的异步回显（Echo）
+    const lastEmitted = lastEmittedDraftRef.current
+    if (lastEmitted) {
+      const isEcho =
+        lastEmitted.content === draft.content &&
+        lastEmitted.selectedMode === draft.selectedMode &&
+        areStringArraysEqual(lastEmitted.selectedSkillIds, draft.selectedSkillIds) &&
+        areStringArraysEqual(lastEmitted.selectedConnectorIds, draft.selectedConnectorIds) &&
+        lastEmitted.selectedExpertId === draft.selectedExpertId &&
+        lastEmitted.selectedExpertTeamId === draft.selectedExpertTeamId &&
+        areStringArraysEqual(lastEmitted.attachedImages, draft.attachedImages) &&
+        areAttachmentsEqual(lastEmitted.attachments, draft.attachments)
+
+      if (isEcho) {
+        return
+      }
+    }
+
+    // 针对外部主动更新草稿场景（非任务切换、非自身回显）进行安全合流
     const nextSkills = draft.selectedSkillIds.join(', ')
     const nextConnectors = draft.selectedConnectorIds.join(', ')
     const nextExpertId = draft.selectedExpertId ?? draft.selectedExpertIds?.[0] ?? ''
@@ -544,8 +721,8 @@ export default function TaskComposer({
       nextConnectors === connectors &&
       nextExpertId === (activeExpertId ?? '') &&
       nextExpertTeamId === (activeExpertTeamId ?? '') &&
-      JSON.stringify(draft.attachedImages ?? []) === JSON.stringify(attachedImages) &&
-      JSON.stringify(draft.attachments ?? []) === JSON.stringify(attachments)
+      areStringArraysEqual(draft.attachedImages, attachedImages) &&
+      areAttachmentsEqual(draft.attachments, attachments)
     ) {
       return
     }
@@ -578,8 +755,9 @@ export default function TaskComposer({
     }
   }, [defaultActiveExpertId, defaultActiveExpertTeamId, defaultSkillIdsStr, defaultConnectorIdsStr, draft, onCreate])
 
+  // 表单状态变动时防抖 400ms 保存草稿，避免打字期间高频序列化和 IPC 导致主线程掉帧卡顿与闪烁
   useEffect(() => {
-    onDraftChangeRef.current?.({
+    const currentDraftData: Omit<TaskDraft, 'taskId' | 'updatedAt'> = {
       content: message,
       selectedMode: mode,
       selectedSkillIds: selectedSkillsList,
@@ -589,7 +767,23 @@ export default function TaskComposer({
       selectedExpertTeamId: activeExpertTeamId,
       attachedImages,
       attachments,
-    })
+    }
+
+    if (draftDebounceTimerRef.current) {
+      clearTimeout(draftDebounceTimerRef.current)
+    }
+
+    draftDebounceTimerRef.current = setTimeout(() => {
+      draftDebounceTimerRef.current = null
+      lastEmittedDraftRef.current = currentDraftData
+      onDraftChangeRef.current?.(currentDraftData)
+    }, 400)
+
+    return () => {
+      if (draftDebounceTimerRef.current) {
+        clearTimeout(draftDebounceTimerRef.current)
+      }
+    }
   }, [activeExpertId, activeExpertTeamId, mode, selectedConnectorsList, message, selectedSkillsList, attachedImages, attachments])
 
   async function handlePickWorkspace() {
@@ -644,6 +838,11 @@ export default function TaskComposer({
           attachments,
         )
       }
+      if (draftDebounceTimerRef.current) {
+        clearTimeout(draftDebounceTimerRef.current)
+        draftDebounceTimerRef.current = null
+      }
+      lastEmittedDraftRef.current = null
       await onClearDraft?.()
       setMessage('')
       setAttachedImages([])
@@ -677,6 +876,10 @@ export default function TaskComposer({
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (isResponding) return
+    // 兼容中文输入法拼音确认（输入法打字选词时按 Enter 不触发发送，避免破坏正在合成的文字）
+    if (e.nativeEvent.isComposing || e.keyCode === 229) {
+      return
+    }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       void handleSubmit()
@@ -696,7 +899,7 @@ export default function TaskComposer({
 
   const availableSkills = useMemo(() => {
     if (!skillSearch.trim()) return localSkills
-    return localSkills.filter(s => s.toLowerCase().includes(skillSearch.toLowerCase()))
+    return localSkills.filter(s => s.name.toLowerCase().includes(skillSearch.toLowerCase()) || (s.description && s.description.toLowerCase().includes(skillSearch.toLowerCase())))
   }, [localSkills, skillSearch])
 
   const handleRemoveCustomModel = async (nameToRemove: string) => {
@@ -863,7 +1066,7 @@ export default function TaskComposer({
           </span>
           {selectedSkillsList.map(skill => (
             <Tag
-              key={skill}
+              key={skill.name} title={skill.description || skill.name}
               closable
               onClose={() => {
                 const updated = selectedSkillsList.filter(s => s !== skill).join(', ')
@@ -887,53 +1090,14 @@ export default function TaskComposer({
         </div>
       )}
 
-      {/* 已选图片缩略图预览列表 */}
-      {attachedImages.length > 0 && (
-        <div style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          gap: '8px',
-          padding: '8px 12px',
-          background: '#ffffff',
-          borderRadius: '8px',
-          border: '1px solid #f1f5f9'
-        }}>
-          <Image.PreviewGroup>
-            {attachedImages.map((imgUrl, index) => (
-              <div key={index} style={{ position: 'relative', width: '64px', height: '64px', borderRadius: '8px', flexShrink: 0 }}>
-                <Image
-                  src={imgUrl}
-                  width={64}
-                  height={64}
-                  style={{ objectFit: 'cover', borderRadius: '6px', border: '1px solid #cbd5e1' }}
-                />
-                <CloseCircleFilled
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    setAttachedImages(prev => prev.filter((_, i) => i !== index))
-                  }}
-                  style={{
-                    position: 'absolute',
-                    top: '-6px',
-                    right: '-6px',
-                    fontSize: '16px',
-                    color: '#ef4444',
-                    background: '#ffffff',
-                    borderRadius: '50%',
-                    cursor: 'pointer',
-                    zIndex: 10,
-                  }}
-                />
-              </div>
-            ))}
-          </Image.PreviewGroup>
-        </div>
-      )}
+      {/* 已选图片缩略图预览列表，已通过 memo 组件隔离，打字时不会重复渲染或闪烁 */}
+      <AttachedImageGallery images={attachedImages} onRemove={handleRemoveImage} />
 
+      {/* 已选非图片附件列表，已通过 memo 组件隔离 */}
       <FileAttachmentBlock
         attachments={attachments}
         removable
-        onRemove={index => setAttachments(prev => prev.filter((_, itemIndex) => itemIndex !== index))}
+        onRemove={handleRemoveAttachment}
       />
 
       {/* 主文本域输入栏，使用 task-composer-textarea 自定义类防止禁用时文字变黑和背景变灰 */}
@@ -972,6 +1136,7 @@ export default function TaskComposer({
             className="mode-popover-container"
             contentStyle={{ padding: '6px 8px' }}
             content={
+              showModePopover ? (
               <div style={{ width: '180px', display: 'flex', flexDirection: 'column', gap: '2px', position: 'relative' }}>
                 {[
                   { value: 'plan', label: 'Plan', icon: <PlanIcon />, desc: 'PLAN (规划模式): 生成分步方案，确认后继续执行' },
@@ -1189,6 +1354,7 @@ export default function TaskComposer({
                   )}
                 </div>
               </div>
+              ) : null
             }
             trigger="click"
             placement="topLeft"
@@ -1204,6 +1370,7 @@ export default function TaskComposer({
             onOpenChange={setShowModelPopover}
             contentStyle={{ padding: '6px 8px' }}
             content={
+              showModelPopover ? (
               <div style={{ width: '260px', padding: '2px 0' }}>
                 {!addingModel ? (
                   <>
@@ -1366,6 +1533,7 @@ export default function TaskComposer({
                   </div>
                 )}
               </div>
+              ) : null
             }
             trigger="click"
             placement="topLeft"
@@ -1381,6 +1549,7 @@ export default function TaskComposer({
             onOpenChange={setShowSkillsPopover}
             contentStyle={{ padding: '6px 8px' }}
             content={
+              showSkillsPopover ? (
               <div style={{ width: '220px', padding: '2px 0' }}>
                 <div style={{ fontWeight: 600, fontSize: '11px', color: '#94a3b8', padding: '2px 8px 6px 8px', borderBottom: '1px solid #f1f5f9', marginBottom: '8px' }}>
                   可用技能组合列表
@@ -1396,16 +1565,16 @@ export default function TaskComposer({
                 </div>
                 <div style={{ maxHeight: '160px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '2px', padding: '0 4px' }}>
                   {availableSkills.map(skill => {
-                    const isChecked = selectedSkillsList.includes(skill)
+                    const isChecked = selectedSkillsList.includes(skill.name)
                     return (
                       <div
-                        key={skill}
+                        key={skill.name} title={skill.description || skill.name}
                         onClick={() => {
                           let nextList
                           if (!isChecked) {
-                            nextList = [...selectedSkillsList, skill]
+                            nextList = [...selectedSkillsList, skill.name]
                           } else {
-                            nextList = selectedSkillsList.filter(s => s !== skill)
+                            nextList = selectedSkillsList.filter(s => s !== skill.name)
                           }
                           setSkills(nextList.join(', '))
                         }}
@@ -1434,6 +1603,7 @@ export default function TaskComposer({
                   )}
                 </div>
               </div>
+              ) : null
             }
             trigger="click"
             placement="topLeft"
@@ -1509,12 +1679,12 @@ export default function TaskComposer({
         {/* 右侧操作区：附件/图片上传图标按钮 + 发送/创建任务按钮 */}
         <Space size={8} align="center">
           {/* 📎 附件/图片上传按钮 */}
-          <Tooltip title={attachedImages.length > 0 || attachments.length > 0 ? `已添加 ${attachedImages.length + attachments.length} 个附件，点击继续添加` : '添加附件'}>
-            <Badge count={attachedImages.length + attachments.length} size="small" offset={[-2, 2]}>
+          <Tooltip title={totalAttachmentCount > 0 ? `已添加 ${totalAttachmentCount} 个附件，点击继续添加` : '添加附件'}>
+            <Badge count={totalAttachmentCount} size="small" offset={[-2, 2]}>
               <Button
                 type="text"
                 shape="circle"
-                icon={<PaperClipOutlined style={{ fontSize: '16px', color: attachedImages.length > 0 || attachments.length > 0 ? '#565AFD' : '#64748b' }} />}
+                icon={<PaperClipOutlined style={{ fontSize: '16px', color: totalAttachmentCount > 0 ? '#565AFD' : '#64748b' }} />}
                 onClick={handleTriggerImagePick}
                 disabled={busy}
                 aria-label="添加附件"
@@ -1522,7 +1692,7 @@ export default function TaskComposer({
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  background: attachedImages.length > 0 || attachments.length > 0 ? 'rgba(86, 90, 253, 0.08)' : 'transparent',
+                  background: totalAttachmentCount > 0 ? 'rgba(86, 90, 253, 0.08)' : 'transparent',
                 }}
               />
             </Badge>
@@ -1564,6 +1734,7 @@ export default function TaskComposer({
           placement="topLeft"
           contentStyle={{ padding: '6px 8px' }}
           content={
+            showWorkspacePicker ? (
             <div style={{ padding: '4px', width: '240px' }}>
               <div style={{ fontWeight: 600, fontSize: '12px', color: '#475569', marginBottom: '8px' }}>切换主工作空间</div>
               <Input
@@ -1630,6 +1801,7 @@ export default function TaskComposer({
                 打开本地工作空间...
               </Button>
             </div>
+            ) : null
           }
         >
           <div style={{

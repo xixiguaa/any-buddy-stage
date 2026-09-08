@@ -23,7 +23,7 @@ import { useAppStore } from '../../stores/app-store.js'
 import { getStreamingEntriesForTask, sortTimelineMessages } from '../../stores/task-runtime-view.js'
 import { useTaskDetail } from './TaskDetailContext.js'
 import { renderMarkdown } from '../../utils/markdown.js'
-import FileAttachmentBlock from '../../components/FileAttachmentBlock.js'
+import FileAttachmentBlock, { isImageAttachment } from '../../components/FileAttachmentBlock.js'
 
 /**
  * 提取文件扩展名 Badge 样式
@@ -624,13 +624,15 @@ const MessageItem = memo(function MessageItem({
       >
         {isUser ? (
           <div>
-            {Array.isArray(message.metadata?.attachments) && message.metadata.attachments.length > 0 && (
-              <div style={{ marginBottom: displayContent ? '8px' : '0' }}>
-                <FileAttachmentBlock
-                  attachments={message.metadata.attachments as MessageAttachment[]}
-                  compact
-                />
-              </div>
+            {/* 仅在包含非图片文件时展示文件卡片框；图片附件统一在下方的图片预览画廊中呈现，避免重复渲染文件框 */}
+            {Array.isArray(message.metadata?.attachments) &&
+              message.metadata.attachments.some(att => !isImageAttachment(att)) && (
+                <div style={{ marginBottom: (displayContent || (Array.isArray(message.metadata?.images) && message.metadata.images.length > 0)) ? '8px' : '0' }}>
+                  <FileAttachmentBlock
+                    attachments={message.metadata.attachments as MessageAttachment[]}
+                    compact
+                  />
+                </div>
             )}
             {/* 用户消息中若附带图片，渲染图片画廊与大图预览 */}
             {Array.isArray(message.metadata?.images) && message.metadata.images.length > 0 && (

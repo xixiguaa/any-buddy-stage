@@ -27,7 +27,7 @@ export default function SettingsPage() {
             {/* 允许联网搜索与外部访问统一开关 */}
             <Form.Item label="允许联网搜索" valuePropName="checked" style={{ marginBottom: settings.webSearchEnabled ? 12 : 20 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: '13px', color: '#64748b' }}>当执行复杂研究任务时，允许 Agent 使用 Jina AI 检索时效信息</span>
+                <span style={{ fontSize: '13px', color: '#64748b' }}>当执行复杂研究任务时，允许 Agent 使用 Tavily AI 检索时效信息</span>
                 <Switch 
                   checked={settings.webSearchEnabled}
                   onChange={checked => updateSettings({ networkEnabled: checked, webSearchEnabled: checked })}
@@ -37,19 +37,19 @@ export default function SettingsPage() {
 
             {settings.webSearchEnabled && (
               <div style={{ background: '#f8fafc', padding: '12px 14px', borderRadius: 8, border: '1px solid #e2e8f0', marginBottom: 20 }}>
-                <Form.Item label="Jina API Key（可选）" style={{ marginBottom: 0 }}>
+                <Form.Item label="Tavily API Key" style={{ marginBottom: 0 }}>
                   <Input.Password
-                    placeholder="jina_xxxxxxxxxxxxxxxxxxxx"
-                    value={settings.jinaApiKey ?? ''}
-                    onChange={e => updateSettings({ jinaApiKey: e.target.value.trim() || undefined })}
+                    placeholder="tvly-xxxxxxxxxxxxxxxxxxxx"
+                    value={settings.tavilyApiKey ?? ''}
+                    onChange={e => updateSettings({ tavilyApiKey: e.target.value.trim() || undefined })}
                     style={{ borderRadius: 6, marginBottom: 6 }}
                   />
                   <div style={{ fontSize: '12px', color: '#64748b', lineHeight: '1.6' }}>
-                    Jina AI 专为大模型深度定制，注册即赠送 1,000 万免费 Tokens（无需信用卡）。可前往{' '}
-                    <a href="https://jina.ai" target="_blank" rel="noreferrer" style={{ color: '#2563eb' }}>
-                      jina.ai
+                    Tavily AI 专为大模型搜索与网页提取打造，注册即赠送每月 1,000 次免费请求额度（无需信用卡）。可前往{' '}
+                    <a href="https://tavily.com" target="_blank" rel="noreferrer" style={{ color: '#2563eb' }}>
+                      tavily.com
                     </a>{' '}
-                    注册并复制 API Key。若留空不填，系统将自动使用基础免 Key 模式（有每分钟速率限制）。
+                    免费注册并获取 API Key。配置后即可启用联网检索和网页正文提取。
                   </div>
                 </Form.Item>
               </div>

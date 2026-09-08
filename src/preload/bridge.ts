@@ -25,6 +25,7 @@ import type {
   Workspace,
   WorkspaceSummary,
   WorkspaceArtifact,
+  LocalSkillItem,
 } from '../shared/types.js'
 
 async function invoke<T>(channel: string, ...args: unknown[]): Promise<IpcResult<T>> {
@@ -116,7 +117,7 @@ const stclawApi: StclawApi = {
     writeModels: content => invoke<void>(IPC_CHANNELS.configWriteModels, content),
     readMcp: () => invoke<string>(IPC_CHANNELS.configReadMcp),
     writeMcp: content => invoke<void>(IPC_CHANNELS.configWriteMcp, content),
-    listSkills: () => invoke<string[]>(IPC_CHANNELS.configListSkills),
+    listSkills: () => invoke<LocalSkillItem[]>(IPC_CHANNELS.configListSkills),
     importSkill: input => invoke<{ name: string; description?: string }>(IPC_CHANNELS.configImportSkill, input),
   },
 }

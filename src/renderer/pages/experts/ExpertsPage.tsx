@@ -15,9 +15,10 @@ import {
 import { useAppStore } from '../../stores/app-store.js'
 import { createStclawClients } from '../../api/clients.js'
 import { rendererApi } from '../../api/bridge.js'
-import type { ExpertPreset, ExpertTeamPreset } from '../../../shared/types.js'
+import type { ExpertPreset, ExpertTeamPreset, LocalSkillItem } from '../../../shared/types.js'
 import { getExpertInitialPrompt } from '../../../shared/prompts/index.js'
 import ImportSkillModal from '../../components/ImportSkillModal.js'
+import SkillIcon from '../../components/SkillIcon.js'
 
 type SingleExpertSourceTask = {
   type: 'single_expert'
@@ -62,7 +63,7 @@ export default function ExpertsPage() {
   const [activeTab, setActiveTab] = useState('experts')
   const [expertSubTab, setExpertSubTab] = useState('single')
   const [skillSearch, setSkillSearch] = useState('')
-  const [localSkills, setLocalSkills] = useState<string[]>([])
+  const [localSkills, setLocalSkills] = useState<LocalSkillItem[]>([])
   const [isImportModalOpen, setIsImportModalOpen] = useState(false)
 
   // Custom expert modal
@@ -95,7 +96,7 @@ export default function ExpertsPage() {
   const filteredSkills = useMemo(() => {
     if (!skillSearch.trim()) return localSkills
     const query = skillSearch.toLowerCase()
-    return localSkills.filter(name => name.toLowerCase().includes(query))
+    return localSkills.filter(skill => skill.name.toLowerCase().includes(query) || (skill.description && skill.description.toLowerCase().includes(query)))
   }, [localSkills, skillSearch])
 
   const handleStartTask = async (expert: ExpertPreset) => {
@@ -451,22 +452,64 @@ export default function ExpertsPage() {
             </Space>
           </div>
           <Row gutter={[16, 16]}>
-            {filteredSkills.map(name => (
-              <Col xs={24} sm={12} md={8} lg={6} key={name}>
+            {filteredSkills.map(skill => (
+              <Col xs={24} sm={12} md={8} lg={6} key={skill.name}>
                 <Card
                   hoverable
-                  style={{ borderRadius: 10, border: '1px solid #f1f5f9', background: '#fafbfc' }}
-                  styles={{ body: { padding: '14px 16px' } }}
+                  style={{ borderRadius: 10, border: '1px solid #f1f5f9', background: '#fafbfc', height: '116px' }}
+                  styles={{ body: { padding: '12px 14px', display: 'flex', flexDirection: 'column', height: '100%', boxSizing: 'border-box' } }}
                 >
-                  {/* 技能卡片仅展示技能名称，隐藏冗余的 description */}
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <strong style={{ fontSize: '13px', color: '#0f172a', wordBreak: 'break-all' }}>
-                      {name}
-                    </strong>
-                    <Tag style={{ margin: 0, fontSize: '11px', background: '#EEF0FF', color: '#565AFD', border: '1px solid #D8DAFE', borderRadius: '4px' }}>
+                  {/* 技能卡片标题与类型标签：名称超长单行显示省略号与 Tooltip */}
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, gap: 6 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flex: 1 }}>
+                      <SkillIcon name={skill.name} size={22} />
+                      <Tooltip title={skill.name} mouseEnterDelay={0.2}>
+                        <strong
+                          style={{
+                            fontSize: '13px',
+                            color: '#0f172a',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                            lineHeight: '20px',
+                            flex: 1,
+                            minWidth: 0,
+                            cursor: 'default',
+                          }}
+                        >
+                          {skill.name}
+                        </strong>
+                      </Tooltip>
+                    </div>
+                    <Tag style={{ margin: 0, fontSize: '11px', background: '#EEF0FF', color: '#565AFD', border: '1px solid #D8DAFE', borderRadius: '4px', flexShrink: 0 }}>
                       Skill
                     </Tag>
                   </div>
+                  {/* 技能功能描述：固定3行高度，超出严格截断并在 Tooltip 中查看完整内容 */}
+                  <Tooltip
+                    title={skill.description ? <div style={{ maxWidth: 320, lineHeight: '1.6', fontSize: '12px' }}>{skill.description}</div> : undefined}
+                    mouseEnterDelay={0.25}
+                    placement="bottomLeft"
+                  >
+                    <div
+                      style={{
+                        fontSize: '12px',
+                        color: '#64748b',
+                        lineHeight: '18px',
+                        height: '54px',
+                        maxHeight: '54px',
+                        display: '-webkit-box',
+                        WebkitLineClamp: 3,
+                        WebkitBoxOrient: 'vertical',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        wordBreak: 'break-all',
+                        cursor: 'default',
+                      }}
+                    >
+                      {skill.description || '暂无描述信息'}
+                    </div>
+                  </Tooltip>
                 </Card>
               </Col>
             ))}
@@ -537,8 +580,8 @@ export default function ExpertsPage() {
               value={expertSkills}
               onChange={setExpertSkills}
               options={localSkills.map(skill => ({
-                value: skill,
-                label: skill,
+                value: skill.name,
+                label: skill.name,
               }))}
               placeholder="选择一个或多个技能"
               style={{ width: '100%' }}
@@ -649,14 +692,18 @@ export default function ExpertsPage() {
                           <span
                             key={skill}
                             style={{
-                              fontSize: '10px',
+                              fontSize: '11px',
                               color: '#475569',
-                              background: '#f1f5f9',
+                              background: '#f8fafc',
                               border: '1px solid #e2e8f0',
-                              padding: '2px 6px',
+                              padding: '2px 8px',
                               borderRadius: '4px',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 5,
                             }}
                           >
+                            <SkillIcon name={skill} size={15} />
                             {skill}
                           </span>
                         ))}
@@ -755,7 +802,18 @@ export default function ExpertsPage() {
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, maxWidth: '100%', boxSizing: 'border-box' }}>
                 {viewingExpert.skills.map(skill => (
-                  <Tag key={skill} style={{ margin: 0, padding: '4px 10px', fontSize: '12px' }}>
+                  <Tag
+                    key={skill}
+                    style={{
+                      margin: 0,
+                      padding: '4px 10px',
+                      fontSize: '12px',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                    }}
+                  >
+                    <SkillIcon name={skill} size={16} />
                     {skill}
                   </Tag>
                 ))}

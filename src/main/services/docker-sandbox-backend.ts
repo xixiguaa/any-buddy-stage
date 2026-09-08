@@ -23,6 +23,8 @@ const IGNORED_ARTIFACT_DIRECTORIES = new Set([
   'userData',
   'brain',
   '.system-skill-cache',
+  // DeepAgents 框架用于超长工具结果自动截断转存的内部临时目录，禁止作为产物同步或登记
+  'large_tool_results',
 ]);
 
 const IGNORED_ARTIFACT_FILES = new Set([

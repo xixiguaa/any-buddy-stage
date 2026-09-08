@@ -1784,7 +1784,7 @@ export class DeepAgentExecutor implements AgentExecutor {
     const fileWriteCompletionConstraint = fileWriteRequired
       ? [
           '【本轮文件交付硬性要求】用户已明确要求生成或保存文件。',
-          '你必须在本轮实际调用 write_file 或 edit_file，并确认工具返回成功后，才能给出最终答复。',
+          '你必须在本轮实际调用 write_file、edit_file 或通过命令行/脚本真实生成目标成果文件，并确认工具返回成功后，才能给出最终答复。',
           '“我先查看目录”“我将保存文件”等过程说明不是最终答复；说明后必须继续调用工具完成写入。',
           '若工具失败，必须如实说明失败原因，不能声称文件已保存。',
         ].join('\n')
@@ -2300,7 +2300,7 @@ export class DeepAgentExecutor implements AgentExecutor {
         });
       }
 
-      // 8. 汇总最终输出消息与处理错误汇总
+      // 8. 汇总产物与最终输出消息
       const finalMessage = mainAssistantMessage || latestAssistantMessage;
       const finalStreamMessageId = mainAssistantMessage
         ? mainAssistantMessageId
@@ -2308,11 +2308,42 @@ export class DeepAgentExecutor implements AgentExecutor {
       if (!finalMessage) {
         return false;
       }
+
+      // 8.1 优先进行本地成果扫描登记或沙箱产物导出，获取本轮实际新增的交付成果文件列表
+      let sandboxConflicts: string[] = [];
+      let finalExportedPaths: string[] = [];
+      if (!isSandbox) {
+        localExportedPaths = await recordLocalWorkspaceOutputs(
+          backendRootDir,
+          localArtifactBaseline ?? {},
+          this.appService,
+          context.task.id,
+          workspaceId,
+        );
+        localOutputsRecorded = true;
+      } else if (isSandbox && isDockerSandboxBackend(backend)) {
+        const { exportedPaths, conflicts } = await exportSandboxOutputsToWorkspace(
+          backend,
+          backendRootDir,
+          sandboxOutputBaseline,
+          this.appService,
+          context.task.id,
+          workspaceId,
+        );
+        sandboxOutputsExported = true;
+        finalExportedPaths = exportedPaths ?? [];
+        sandboxConflicts = conflicts ?? [];
+      }
+
+      // 8.2 校验交付成果：显式调用 write_file/edit_file 工具成功，或在工作区/沙箱中实际产生了合法的新增产物（如脚本生成）
+      const actualDeliveredPaths = isSandbox ? finalExportedPaths : localExportedPaths;
+      const hasEffectiveFileDelivery = hasSuccessfulRequiredFileWrite || actualDeliveredPaths.length > 0;
+
       const deliveryValidationMessages: string[] = [];
-      if (fileWriteRequired && !hasSkillConfigurationIssue && !hasSuccessfulRequiredFileWrite) {
-        // 文件未写入时作为正常对话结束，避免将可重试的交付校验标记为运行异常。
+      if (fileWriteRequired && !hasSkillConfigurationIssue && !hasEffectiveFileDelivery) {
+        // 文件未写入且未生成任何有效产物时作为正常对话结束，避免将可重试的交付校验标记为运行异常。
         deliveryValidationMessages.push(
-          '本轮未能确认文件已成功生成或保存：未检测到 write_file 或 edit_file 的成功结果。请检查工具执行结果后重试。',
+          '本轮未能确认文件已成功生成或保存：未检测到有效的文件生成或写入结果。请检查工具执行结果后重试。',
         );
       }
       if (videoGenerationRequired && !hasSkillConfigurationIssue && !hasSuccessfulVideoGeneration) {
@@ -2372,16 +2403,8 @@ export class DeepAgentExecutor implements AgentExecutor {
         ...(finalStreamMessageId ? { streamEventId: `msg-${finalStreamMessageId}` } : {}),
       };
 
-      // LocalShellBackend 已直接写入宿主机；在生成最终答复前采用轻量元数据比对登记成果，确保侧边栏状态一致且杜绝卡死。
+      // 8.3 追加产物路径展示与路径安全清理
       if (!isSandbox) {
-        localExportedPaths = await recordLocalWorkspaceOutputs(
-          backendRootDir,
-          localArtifactBaseline ?? {},
-          this.appService,
-          context.task.id,
-          workspaceId,
-        );
-        localOutputsRecorded = true;
         // 若在正文中尚未包含该产物绝对路径，则向回复末尾清晰追加，确保用户与前端明确知晓完整物理保存路径
         const unmentionedLocalOutputs = localExportedPaths.filter(filePath => !completedMessage.includes(filePath));
         if (unmentionedLocalOutputs.length > 0) {
@@ -2390,19 +2413,7 @@ export class DeepAgentExecutor implements AgentExecutor {
             `已生成到本地工作区：\n${unmentionedLocalOutputs.map(filePath => `- \`${filePath}\``).join('\n')}`,
           ].join('\n\n');
         }
-      }
-
-      if (isSandbox && isDockerSandboxBackend(backend)) {
-        const { exportedPaths, conflicts } = await exportSandboxOutputsToWorkspace(
-          backend,
-          backendRootDir,
-          sandboxOutputBaseline,
-          this.appService,
-          context.task.id,
-          workspaceId,
-        );
-        sandboxOutputsExported = true;
-        const finalExportedPaths = exportedPaths ?? [];
+      } else if (isSandbox && isDockerSandboxBackend(backend)) {
         // 若文本中提及外部工作区路径但实际并未成功落盘同步，回退为相对路径并标明未同步
         completedMessage = sanitizeUnexportedHostPaths(completedMessage, backendRootDir, finalExportedPaths);
         for (const msg of intermediateMessages) {
@@ -2416,10 +2427,10 @@ export class DeepAgentExecutor implements AgentExecutor {
             `已同步到本地工作区：\n${finalExportedPaths.map(filePath => `- \`${filePath}\``).join('\n')}`,
           ].join('\n\n');
         }
-        if (conflicts.length > 0) {
+        if (sandboxConflicts.length > 0) {
           completedMessage = [
             completedMessage,
-            `以下成果在同步前已被其它操作修改，未覆盖：\n${conflicts.map(filePath => `- \`${filePath}\``).join('\n')}`,
+            `以下成果在同步前已被其它操作修改，未覆盖：\n${sandboxConflicts.map(filePath => `- \`${filePath}\``).join('\n')}`,
           ].join('\n\n');
         }
       }
@@ -2530,7 +2541,14 @@ export class DeepAgentExecutor implements AgentExecutor {
    * @returns 虚拟相对路径数组
    */
   private resolveMemoryFiles(rootDir: string) {
-    const projectAgentFile = path.resolve(process.cwd(), 'AGENTS.md');
+    let projectAgentFile = path.resolve(process.cwd(), 'AGENTS.md');
+    // 打包后优先检查 resources 目录下的 AGENTS.md
+    if (!existsSync(projectAgentFile) && process.resourcesPath) {
+      const packagedAgentFile = path.join(process.resourcesPath, 'AGENTS.md');
+      if (existsSync(packagedAgentFile)) {
+        projectAgentFile = packagedAgentFile;
+      }
+    }
     const virtualPath = this.toBackendVirtualPath(rootDir, projectAgentFile);
     return virtualPath ? [virtualPath] : [];
   }

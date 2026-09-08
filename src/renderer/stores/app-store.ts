@@ -24,6 +24,28 @@ import { useStclawClients } from '../api/context.js'
 import { buildVisibleMessages, isPersistedFinalAssistantMessage } from './runtime-message-view.js'
 import { mergeTaskSummary } from './task-runtime-view.js'
 
+/** 浅比对两个字符串数组是否相同，避免昂贵的 JSON.stringify 与超大 Base64 序列化开销 */
+function areStringArraysEqual(a?: string[], b?: string[]): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+/** 比对附件列表是否相同（通过 id 与长度判断） */
+function areAttachmentsEqual(a?: TaskAttachment[], b?: TaskAttachment[]): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i]?.id !== b[i]?.id) return false
+  }
+  return true
+}
+
 function sanitizeModelConfigs(models: ModelConfig[]) {
   return models.filter(model => !(model.id === 'local-preview' && model.provider === 'builtin'))
 }
@@ -1016,17 +1038,20 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
   async saveDraft(taskId: string, draft: Omit<TaskDraft, 'taskId' | 'updatedAt'>) {
     const current = get().drafts[taskId]
-    if (
+    // 使用高效浅比对，避免对 Base64 图片等大对象进行昂贵的 JSON.stringify
+    const isSameDraft =
       current &&
       current.content === draft.content &&
-      JSON.stringify(current.selectedSkillIds) === JSON.stringify(draft.selectedSkillIds) &&
-      JSON.stringify(current.selectedConnectorIds) === JSON.stringify(draft.selectedConnectorIds) &&
-      JSON.stringify(current.selectedExpertIds) === JSON.stringify(draft.selectedExpertIds) &&
+      current.selectedMode === draft.selectedMode &&
+      areStringArraysEqual(current.selectedSkillIds, draft.selectedSkillIds) &&
+      areStringArraysEqual(current.selectedConnectorIds, draft.selectedConnectorIds) &&
+      areStringArraysEqual(current.selectedExpertIds, draft.selectedExpertIds) &&
       current.selectedExpertId === draft.selectedExpertId &&
       current.selectedExpertTeamId === draft.selectedExpertTeamId &&
-      JSON.stringify(current.attachedImages ?? []) === JSON.stringify(draft.attachedImages ?? [])
-      && JSON.stringify(current.attachments ?? []) === JSON.stringify(draft.attachments ?? [])
-    ) {
+      areStringArraysEqual(current.attachedImages, draft.attachedImages) &&
+      areAttachmentsEqual(current.attachments, draft.attachments)
+
+    if (isSameDraft) {
       return
     }
 

@@ -43,6 +43,8 @@ test('artifact export only allows user delivery formats', () => {
   assert.equal(isAllowedArtifactFile('tools/generate.py'), false);
   assert.equal(isAllowedArtifactFile('styles/app.css'), false);
   assert.equal(isAllowedArtifactFile('config/agent.yaml'), false);
+  assert.equal(isAllowedArtifactFile('large_tool_results/call_00_pRN8Qdw8Vcfwch0F8Ai63273.txt'), false);
+  assert.equal(isAllowedArtifactFile('nested/large_tool_results/call_01.txt'), false);
 });
 
 test('local docker passes the upload script as one Docker argument', () => {

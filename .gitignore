@@ -12,3 +12,4 @@ src/main/state.json
 .claude/
 .vscode/
 .pnpm-store/*
+docs/skills/

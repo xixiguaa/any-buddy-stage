@@ -25,6 +25,7 @@ import type {
   WorkspaceSummary,
   UpdateTaskInput,
   WorkspaceArtifact,
+  LocalSkillItem,
 } from './types.js'
 
 export type {
@@ -185,7 +186,7 @@ export type StclawApi = {
     writeModels(content: string): Promise<IpcResult<void>>
     readMcp(): Promise<IpcResult<string>>
     writeMcp(content: string): Promise<IpcResult<void>>
-    listSkills(): Promise<IpcResult<string[]>>
+    listSkills(): Promise<IpcResult<LocalSkillItem[]>>
     importSkill(input?: { filePath?: string; autoInstall?: boolean }): Promise<IpcResult<{ name: string; description?: string }>>
   }
 }

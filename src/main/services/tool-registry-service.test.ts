@@ -56,14 +56,14 @@ function createToolContext(settingsOverrides: Partial<AppSettings> = {}, taskTit
   const settings: AppSettings = {
     networkEnabled: true,
     webSearchEnabled: true,
-    jinaApiKey: 'jina-mock-key-12345',
+    tavilyApiKey: 'tvly-mock-key-12345',
     maxConcurrentRuns: 1,
     ...settingsOverrides,
   };
   return { task, run, model: null as ModelConfig | null, settings };
 }
 
-test('web_search performs Jina search with API key and applies filters', async () => {
+test('web_search performs Tavily search with API key and applies filters', async () => {
   const registry = new ToolRegistryService(createAppServiceMock() as never);
   const tool = registry.getTool('web_search');
   assert.ok(tool);
@@ -71,21 +71,21 @@ test('web_search performs Jina search with API key and applies filters', async (
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
-    assert.equal(url, 'https://s.jina.ai/openai');
-    assert.equal(init?.method, 'GET');
-    const headers = (init?.headers ?? {}) as Record<string, string>;
-    assert.equal(headers['Authorization'], 'Bearer jina-mock-key-12345');
-    assert.equal(headers['Accept'], 'application/json');
+    assert.equal(url, 'https://api.tavily.com/search');
+    assert.equal(init?.method, 'POST');
+    const body = JSON.parse(String(init?.body));
+    assert.equal(body.api_key, 'tvly-mock-key-12345');
+    assert.equal(body.query, 'openai');
 
     return new Response(JSON.stringify({
-      code: 200,
-      status: 20000,
-      data: [
+      query: 'openai',
+      answer: 'OpenAI is an AI research and deployment company.',
+      results: [
         {
           title: 'OpenAI API',
           url: 'https://openai.com/index/openai-api/',
           content: 'Official API overview and documentation.',
-          publishedTime: '2026-07-10T00:00:00Z',
+          published_date: '2026-07-10T00:00:00Z',
         },
         {
           title: 'OpenAI Docs',
@@ -112,7 +112,7 @@ test('web_search performs Jina search with API key and applies filters', async (
     });
 
     assert.equal(result.data.enabled, true);
-    assert.equal(result.data.provider, 'jina');
+    assert.equal(result.data.provider, 'tavily');
     assert.equal((result.data.results as Array<unknown>).length, 2);
     assert.deepEqual(
       (result.data.results as Array<{ url: string }>).map(item => item.url),
@@ -123,57 +123,33 @@ test('web_search performs Jina search with API key and applies filters', async (
     );
     assert.equal((result.data.audit as { filteredCount: number }).filteredCount, 1);
     assert.equal((result.data.results as Array<{ sourceTime: string | null }>)[0].sourceTime, '2026-07-10T00:00:00Z');
+    assert.match(result.summary, /AI 总结: OpenAI is an AI research and deployment company\./);
   } finally {
     globalThis.fetch = originalFetch;
   }
 });
 
-test('web_search performs Jina search in keyless mode when key is not configured', async () => {
+test('web_search returns missing_tavily_api_key when key is not configured', async () => {
   const registry = new ToolRegistryService(createAppServiceMock() as never);
   const tool = registry.getTool('web_search');
   assert.ok(tool);
 
-  const prevEnv = process.env.JINA_API_KEY;
-  delete process.env.JINA_API_KEY;
-
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => {
-    const url = String(input);
-    assert.equal(url, 'https://s.jina.ai/openai');
-    assert.equal(init?.method, 'GET');
-    const headers = (init?.headers ?? {}) as Record<string, string>;
-    assert.equal(headers['Authorization'], undefined);
-
-    return new Response(JSON.stringify({
-      code: 200,
-      data: [
-        {
-          title: 'OpenAI Website',
-          url: 'https://openai.com',
-          content: 'OpenAI is an AI research organization.',
-        },
-      ],
-    }), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' },
-    });
-  };
+  const prevEnv = process.env.TAVILY_API_KEY;
+  delete process.env.TAVILY_API_KEY;
 
   try {
     const result = await tool.execute(createToolContext({
-      jinaApiKey: undefined,
       tavilyApiKey: undefined,
     }, 'openai'), {
       query: 'openai',
     });
 
-    assert.equal(result.data.enabled, true);
-    assert.equal(result.data.provider, 'jina');
-    assert.equal((result.data.results as Array<{ url: string }>).length, 1);
+    assert.equal(result.data.enabled, false);
+    assert.equal(result.data.reason, 'missing_tavily_api_key');
+    assert.match(result.summary, /Tavily API Key 未配置/);
   } finally {
-    globalThis.fetch = originalFetch;
     if (prevEnv) {
-      process.env.JINA_API_KEY = prevEnv;
+      process.env.TAVILY_API_KEY = prevEnv;
     }
   }
 });
@@ -194,7 +170,7 @@ test('web_search returns disabled result when network search is off', async () =
   assert.equal(result.data.reason, 'network_disabled');
 });
 
-test('web_search handles Jina API errors gracefully', async () => {
+test('web_search handles Tavily API errors gracefully', async () => {
   const registry = new ToolRegistryService(createAppServiceMock() as never);
   const tool = registry.getTool('web_search');
   assert.ok(tool);
@@ -210,15 +186,15 @@ test('web_search handles Jina API errors gracefully', async () => {
     });
 
     assert.equal(result.data.enabled, true);
-    assert.equal(result.data.provider, 'jina');
+    assert.equal(result.data.provider, 'tavily');
     assert.deepEqual(result.data.results, []);
-    assert.match(result.summary, /Jina 联网搜索失败/);
+    assert.match(result.summary, /Tavily 联网搜索失败/);
   } finally {
     globalThis.fetch = originalFetch;
   }
 });
 
-test('read_web_page fetches webpage content and converts to markdown via Jina Reader', async () => {
+test('read_web_page fetches webpage content via Tavily Extract', async () => {
   const registry = new ToolRegistryService(createAppServiceMock() as never);
   const tool = registry.getTool('read_web_page');
   assert.ok(tool);
@@ -226,21 +202,20 @@ test('read_web_page fetches webpage content and converts to markdown via Jina Re
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
-    assert.equal(url, 'https://r.jina.ai/https://example.com/docs');
-    assert.equal(init?.method, 'GET');
-    const headers = (init?.headers ?? {}) as Record<string, string>;
-    assert.equal(headers['Authorization'], 'Bearer jina-mock-key-12345');
-    assert.equal(headers['Accept'], 'application/json');
+    assert.equal(url, 'https://api.tavily.com/extract');
+    assert.equal(init?.method, 'POST');
+    const body = JSON.parse(String(init?.body));
+    assert.equal(body.api_key, 'tvly-mock-key-12345');
+    assert.deepEqual(body.urls, ['https://example.com/docs']);
 
     return new Response(JSON.stringify({
-      code: 200,
-      status: 20000,
-      data: {
-        title: 'Example Documentation',
-        url: 'https://example.com/docs',
-        content: '# Example Documentation\n\nThis is the documentation body.',
-        description: 'Documentation page description',
-      },
+      results: [
+        {
+          title: 'Example Documentation',
+          url: 'https://example.com/docs',
+          raw_content: '# Example Documentation\n\nThis is the documentation body.',
+        },
+      ],
     }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
@@ -253,7 +228,7 @@ test('read_web_page fetches webpage content and converts to markdown via Jina Re
     });
 
     assert.equal(result.data.enabled, true);
-    assert.equal(result.data.provider, 'jina_reader');
+    assert.equal(result.data.provider, 'tavily_extract');
     assert.equal(result.data.title, 'Example Documentation');
     assert.equal(result.data.content, '# Example Documentation\n\nThis is the documentation body.');
     assert.match(result.summary, /成功抓取网页/);
