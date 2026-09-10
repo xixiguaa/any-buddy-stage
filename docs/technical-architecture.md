@@ -135,7 +135,7 @@ Task execution is coordinated by main-process runtime services. The renderer dis
 3. 若检测到宿主机全局缺失 Python 或 Node.js，执行器会尝试通过系统包管理器（如 winget）全局安装并供后续所有任务复用，避免在各个任务工作区重复配置虚拟环境。
 
 ### 成果交付校验与错误自愈 / Delivery Validation & Error Healing
-1. 在 Craft 执行模式下，执行器会在运行结束时对物理产物（如 `deliverables/` 目录中的新增文件）进行扫描校验。
+1. 在 Craft 执行模式下，执行器会在运行结束时对物理产物进行扫描校验。成果文件默认直接生成在工作区根目录下（无需额外嵌套 `deliverables/` 目录，同时也兼容用户指定的各级子目录产物）。
 2. 容错自愈：Agent 在执行复杂生成或修改任务过程中，若曾触发自愈性工具报错（例如某次正则未匹配、语法重试等），但后续成功纠偏并完成文件落盘交付，系统不会把中间已被自愈的临时重试报错呈现给用户；仅在物理交付失败或技能配置缺失时输出排查原因。
 
 ## 持久化 / Persistence
