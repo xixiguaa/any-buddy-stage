@@ -11,6 +11,10 @@ import {
   exportSandboxOutputsToWorkspace,
   getWorkspaceRuntimeProvisioningBlockReason,
   inspectRuntimeAvailability,
+  inspectInstalledNodePackages,
+  inspectInstalledPythonPackages,
+  resolveGlobalNodeModulesPath,
+  buildHostExecutionEnvironment,
   isSuccessfulVideoGenerationResult,
   normalizeGatewayImageContent,
   normalizeSandboxOutputPaths,
@@ -236,6 +240,20 @@ test('文本中的 deliverables 相对产物路径会映射为真实本地工作
   assert.equal(
     normalizeSandboxOutputPaths('已输出至 /deliverables/武松打虎剧本.docx 与 ./deliverables/武松打虎剧本.docx', workspacePath),
     `已输出至 ${expectedPath} 与 ${expectedPath}`,
+  );
+});
+
+test('文本中工作区根目录下的产物路径（如 /武松打虎剧本.docx 或 ./武松打虎剧本.docx）会映射为真实本地工作区绝对路径', () => {
+  const workspacePath = path.join(os.tmpdir(), 'stclaw-workspace', '2026-08-11 16-56-15');
+  const expectedPath = path.join(path.resolve(workspacePath), '武松打虎剧本.docx');
+
+  assert.equal(
+    normalizeSandboxOutputPaths('剧本已生成，保存在 /武松打虎剧本.docx', workspacePath),
+    `剧本已生成，保存在 ${expectedPath}`,
+  );
+  assert.equal(
+    normalizeSandboxOutputPaths('已输出至 ./武松打虎剧本.docx', workspacePath),
+    `已输出至 ${expectedPath}`,
   );
 });
 
@@ -515,4 +533,64 @@ test('inspectRuntimeAvailability 在全局缺失环境时尝试通过 winget 全
   assert.equal(availability.nodeAvailable, true);
   assert.equal(availability.nodePath, 'C:\\Program Files\\nodejs\\node.exe');
 });
+
+test('inspectInstalledNodePackages 与 inspectInstalledPythonPackages 正确识别已存在的全局依赖', async () => {
+  // 测试空路径与非空路径
+  assert.deepEqual(inspectInstalledNodePackages(undefined), []);
+
+  const fakeBackend = {
+    async execute(cmd: string) {
+      if (cmd.includes('importlib.util')) {
+        return { exitCode: 0, output: 'docx,openpyxl\n', truncated: false };
+      }
+      return { exitCode: 1, output: '', truncated: false };
+    },
+  };
+
+  const installedPython = await inspectInstalledPythonPackages(fakeBackend, 'C:\\Python312\\python.exe');
+  assert.deepEqual(installedPython, ['docx', 'openpyxl']);
+});
+
+test('resolveGlobalNodeModulesPath 优先从已有 nodePath 推导目录', async () => {
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'stclaw-node-test-'));
+  try {
+    const fakeNodeExe = path.join(tempDir, 'node.exe');
+    const fakeModules = path.join(tempDir, 'node_modules');
+    await writeFile(fakeNodeExe, '');
+    await mkdir(fakeModules);
+    await mkdir(path.join(fakeModules, 'docx'));
+
+    const resolved = await resolveGlobalNodeModulesPath(undefined, fakeNodeExe);
+    assert.equal(resolved, fakeModules);
+
+    const installed = inspectInstalledNodePackages(fakeModules);
+    assert.ok(installed.includes('docx'));
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('buildHostExecutionEnvironment 正确置顶 Python/Node 目录于 PATH 并注入 NODE_PATH', async () => {
+  const fakeBackend = {
+    async execute(cmd: string) {
+      if (cmd.includes('python')) {
+        return { exitCode: 0, output: 'C:\\Python312\\python.exe\n', truncated: false };
+      }
+      if (cmd.includes('node')) {
+        return { exitCode: 0, output: 'C:\\nodejs\\node.exe\n', truncated: false };
+      }
+      return { exitCode: 1, output: '', truncated: false };
+    },
+  };
+
+  const setup = await buildHostExecutionEnvironment(fakeBackend);
+  assert.equal(setup.pythonPath, 'C:\\Python312\\python.exe');
+  assert.equal(setup.nodePath, 'C:\\nodejs\\node.exe');
+
+  // 验证 PATH 是否已将 Python 目录与 Node 目录置顶
+  const pathValue = setup.env.PATH || setup.env.Path || '';
+  assert.ok(pathValue.includes('C:\\Python312'));
+  assert.ok(pathValue.includes('C:\\nodejs'));
+});
+
 

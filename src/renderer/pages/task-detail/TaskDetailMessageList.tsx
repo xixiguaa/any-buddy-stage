@@ -492,7 +492,7 @@ const MessageItem = memo(function MessageItem({
   streamingContent?: string
   isLastInRun?: boolean
 }) {
-  const { artifacts, openArtifactPreview } = useTaskDetail()
+  const { artifacts, openArtifactPreview, primaryWorkspace } = useTaskDetail()
   const isUser = message.role === 'user'
   const isAssistant = message.role === 'assistant'
   const isSystem = message.role === 'system'
@@ -630,6 +630,7 @@ const MessageItem = memo(function MessageItem({
                 <div style={{ marginBottom: (displayContent || (Array.isArray(message.metadata?.images) && message.metadata.images.length > 0)) ? '8px' : '0' }}>
                   <FileAttachmentBlock
                     attachments={message.metadata.attachments as MessageAttachment[]}
+                    workspacePath={primaryWorkspace?.path}
                     compact
                   />
                 </div>

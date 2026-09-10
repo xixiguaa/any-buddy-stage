@@ -126,6 +126,18 @@ Task execution is coordinated by main-process runtime services. The renderer dis
 4. Runtime events are persisted and streamed back to the renderer.
 5. The UI renders assistant output, tool calls, approvals, and sub-agent status from persisted events.
 
+## 执行环境与成果交付 / Execution Environment & Artifact Delivery
+
+### 宿主机运行环境探测与复用 / Host Runtime Detection & Reuse
+主进程执行器（`DeepAgentExecutor`）在本地或脚本执行时：
+1. 自动前置探测真实宿主机 Python、Scripts 及 Node.js 路径，剔除 WindowsApps 占位文件，并将真实路径置顶注入到子进程环境变量的 `PATH` 前端。
+2. 自动检查系统全局是否已安装常用开发与办公依赖包（如 Node.js 的 `docx`、`pptxgenjs`，Python 的 `python-docx`、`openpyxl`、`pypdf` 等），并将全局模块路径注入 `NODE_PATH`，提示模型直接复用，避免重复下载。
+3. 若检测到宿主机全局缺失 Python 或 Node.js，执行器会尝试通过系统包管理器（如 winget）全局安装并供后续所有任务复用，避免在各个任务工作区重复配置虚拟环境。
+
+### 成果交付校验与错误自愈 / Delivery Validation & Error Healing
+1. 在 Craft 执行模式下，执行器会在运行结束时对物理产物（如 `deliverables/` 目录中的新增文件）进行扫描校验。
+2. 容错自愈：Agent 在执行复杂生成或修改任务过程中，若曾触发自愈性工具报错（例如某次正则未匹配、语法重试等），但后续成功纠偏并完成文件落盘交付，系统不会把中间已被自愈的临时重试报错呈现给用户；仅在物理交付失败或技能配置缺失时输出排查原因。
+
 ## 持久化 / Persistence
 
 应用使用本地 SQLite 持久化核心状态，例如任务、工作区、消息、运行记录、事件和审批。部分配置仍基于本地文件，且应继续通过主进程服务 API 访问。

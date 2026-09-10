@@ -273,8 +273,12 @@ streamingMessageIdsByRun
 DeepAgentExecutor 在流结束后：
 
 1. 选择主 Agent 最终输出；没有主输出时回退到最后一个 assistant 输出。
-2. 将除最终段外的内容构造成 `intermediateMessages`，其中包含子 Agent 输出及其 `subagentName`。
-3. 调用 `completeRuntimeRun()` 或 `completeRuntimeRunWithPlanApproval()`。
+2. **成果交付校验与报错自愈过滤**：
+   - 扫描本地或沙箱工作区的物理产物；
+   - 若成果已成功生成交付或正常对话完成，直接采用最终助手消息，避免被中间自愈过程中的临时重试报错干扰；
+   - 仅在交付校验未通过（如要求生成文件但未能落盘有效文件）或外部技能凭据缺失时，才在完成消息中附带工具失败原因以助排查。
+3. 将除最终段外的内容构造成 `intermediateMessages`，其中包含子 Agent 输出及其 `subagentName`。
+4. 调用 `completeRuntimeRun()` 或 `completeRuntimeRunWithPlanApproval()`。
 
 `completeRuntimeRun()` 在同一次 `mutate()` 中更新 Run 状态、写入中间消息和最终消息，然后发送消息 patch。
 

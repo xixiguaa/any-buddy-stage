@@ -1,4 +1,5 @@
-import { memo, useState } from 'react'
+import { memo } from 'react'
+import { Tooltip } from 'antd'
 import {
   CloseCircleFilled,
   FileTextOutlined,
@@ -8,7 +9,6 @@ import {
   FilePdfOutlined,
 } from '@ant-design/icons'
 import type { MessageAttachment, TaskAttachment } from '../../shared/types.js'
-import FilePreviewModal from './preview/FilePreviewModal.js'
 
 type AttachmentItem = TaskAttachment | MessageAttachment
 
@@ -71,19 +71,24 @@ function getAttachmentIcon(extension?: string, name?: string) {
   }
 }
 
+/**
+ * 文件附件展示块组件：
+ * 1. 纯信息展示与待发附件移除，已取消点击预览。
+ * 2. 鼠标悬浮 (hover) 时通过 Tooltip 显示文件完整路径。
+ */
 const FileAttachmentBlock = memo(function FileAttachmentBlock({
   attachments,
   removable = false,
   onRemove,
   compact = false,
+  workspacePath,
 }: {
   attachments: AttachmentItem[]
   removable?: boolean
   onRemove?: (index: number) => void
   compact?: boolean
+  workspacePath?: string
 }) {
-  const [previewItem, setPreviewItem] = useState<AttachmentItem | null>(null)
-
   // 过滤掉所有图片文件，确保图片仅在图片预览画廊中展示，普通文件卡片框仅展示非图片文件
   const nonImageAttachments = attachments
     .map((item, originalIndex) => ({ item, originalIndex }))
@@ -92,20 +97,30 @@ const FileAttachmentBlock = memo(function FileAttachmentBlock({
   if (nonImageAttachments.length === 0) return null
 
   return (
-    <>
-      <div className={`file-attachment-list${compact ? ' file-attachment-list-compact' : ''}`}>
-        {nonImageAttachments.map(({ item: attachment, originalIndex }, index) => {
-          const iconMeta = getAttachmentIcon(attachment.extension, attachment.name)
-          return (
-            <div
-              className="file-attachment-block"
-              key={`${attachment.id}-${index}`}
-              title={`点击预览: ${attachment.name}`}
-              style={{ cursor: 'pointer' }}
-              onClick={() => {
-                setPreviewItem(attachment)
-              }}
-            >
+    <div className={`file-attachment-list${compact ? ' file-attachment-list-compact' : ''}`}>
+      {nonImageAttachments.map(({ item: attachment, originalIndex }, index) => {
+        const iconMeta = getAttachmentIcon(attachment.extension, attachment.name)
+        // 优先获取用户本地选择的原始物理绝对路径；历史消息如果只有 agentPath，则结合工作区路径计算出完整本地路径
+        const fullPath =
+          (attachment as any).sourcePath ||
+          ((attachment as any).agentPath && workspacePath
+            ? `${workspacePath}/${(attachment as any).agentPath.replace(/^\//, '')}`.replace(/\//g, '\\')
+            : '') ||
+          (attachment as any).agentPath ||
+          attachment.name
+
+        return (
+          <Tooltip
+            key={`${attachment.id}-${index}`}
+            title={
+              <div style={{ wordBreak: 'break-all', fontSize: '12px', padding: '2px 0' }}>
+                {fullPath}
+              </div>
+            }
+            placement="top"
+            mouseEnterDelay={0.15}
+          >
+            <div className="file-attachment-block">
               <span
                 className="file-attachment-icon"
                 aria-hidden="true"
@@ -139,17 +154,10 @@ const FileAttachmentBlock = memo(function FileAttachmentBlock({
                 />
               )}
             </div>
-          )
-        })}
-      </div>
-
-      {/* 点击卡片弹出的在线文件预览器 */}
-      <FilePreviewModal
-        open={Boolean(previewItem)}
-        onClose={() => setPreviewItem(null)}
-        file={previewItem}
-      />
-    </>
+          </Tooltip>
+        )
+      })}
+    </div>
   )
 })
 

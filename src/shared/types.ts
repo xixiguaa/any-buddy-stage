@@ -21,9 +21,10 @@ export type TaskAttachment = {
   sourcePath: string
 }
 
-/** 消息中持久化的附件引用，agentPath 是 Agent 后端可访问的虚拟路径。 */
+/** 消息中持久化的附件引用，agentPath 是 Agent 后端可访问的虚拟路径，sourcePath 为用户本地原始完整路径。 */
 export type MessageAttachment = Omit<TaskAttachment, 'sourcePath'> & {
   agentPath: string
+  sourcePath?: string
 }
 
 export type ExpertPreset = {

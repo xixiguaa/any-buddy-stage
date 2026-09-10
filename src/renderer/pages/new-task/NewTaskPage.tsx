@@ -39,10 +39,10 @@ export default function NewTaskPage() {
       {/* Title Header */}
       <div style={{ textAlign: 'center', marginBottom: '24px' }}>
         <h1 style={{ fontSize: '48px', fontWeight: 800, color: '#0f172a', letterSpacing: '-0.03em', margin: 0 }}>
-          智能办公，从这里开始
+          STclaw，你的职场搭子
         </h1>
         <div style={{ fontSize: '18px', color: '#64748b', fontWeight: 500, marginTop: '8px' }}>
-          公文撰写、纪要整理、数据分析，只需一键提问
+          懂你所需，答你所问
         </div>
       </div>
 

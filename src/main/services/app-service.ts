@@ -1167,6 +1167,7 @@ ${initialPrompt.slice(0, 1000)}
           mimeType: attachment.mimeType || inferAttachmentMimeType(sourcePath),
           extension: attachment.extension || path.extname(fileName).toLowerCase().replace(/^\./, '') || undefined,
           agentPath: `/${TASK_ATTACHMENT_DIRECTORY}/${messageId}/${stagedName}`.replace(/\\/g, '/'),
+          sourcePath, // 保留原始本地完整路径，供前端 hover 查看
         })
       }
       return staged

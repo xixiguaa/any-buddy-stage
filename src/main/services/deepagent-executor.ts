@@ -2,6 +2,7 @@ import { createMiddleware, tool } from 'langchain';
 import { ChatOpenAI } from '@langchain/openai';
 import { createDeepAgent, FilesystemBackend, LocalShellBackend, registerHarnessProfile } from 'deepagents/node';
 import { Buffer } from 'node:buffer';
+import childProcess from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { cp, mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
@@ -93,16 +94,47 @@ export type RuntimeAvailability = {
   nodeAvailable: boolean;
   pythonPath?: string;
   nodePath?: string;
+  /** 全局 node_modules 物理绝对路径（如 E:\nodejs\node_modules） */
+  globalNodeModulesPath?: string;
+  /** 系统全局已检测到的可用 Node 依赖包列表（如 ['docx', 'pptxgenjs']） */
+  installedNodePackages?: string[];
+  /** 系统全局已检测到的可用 Python 依赖包列表（如 ['docx', 'openpyxl']） */
+  installedPythonPackages?: string[];
 };
+
+/** 辅助执行探测命令，支持使用 backend 或直接使用宿主机 child_process 执行 */
+async function executeProbeCommand(
+  cmd: string,
+  backend?: CommandExecutionBackend,
+): Promise<{ exitCode: number; output: string }> {
+  if (backend) {
+    const res = await backend.execute(cmd);
+    return { exitCode: res.exitCode ?? 1, output: res.output || '' };
+  }
+  try {
+    const output = childProcess.execSync(cmd, {
+      encoding: 'utf-8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 3000,
+    });
+    return { exitCode: 0, output };
+  } catch (err: unknown) {
+    const errorWithStatus = err as { status?: number; stdout?: unknown };
+    return {
+      exitCode: typeof errorWithStatus.status === 'number' ? errorWithStatus.status : 1,
+      output: errorWithStatus.stdout ? String(errorWithStatus.stdout) : '',
+    };
+  }
+}
 
 /**
  * 探测当前宿主机中真实可用的全局 Python 路径
  */
-async function probeGlobalPython(backend: CommandExecutionBackend): Promise<{ available: boolean; path?: string }> {
+async function probeGlobalPython(backend?: CommandExecutionBackend): Promise<{ available: boolean; path?: string }> {
   const isWindows = process.platform === 'win32';
   try {
     const probeCmd = isWindows ? 'where.exe python' : 'which python3 || which python';
-    const result = await backend.execute(probeCmd);
+    const result = await executeProbeCommand(probeCmd, backend);
     if (result.exitCode === 0 && result.output) {
       const lines = result.output.split(/[\r\n]+/).map(line => line.trim()).filter(Boolean);
       // Windows 下主动排除包含 WindowsApps 的商店占位桩，锁定真实运行环境
@@ -119,9 +151,9 @@ async function probeGlobalPython(backend: CommandExecutionBackend): Promise<{ av
 
   // 兜底探测 py 启动器
   try {
-    const pyCheck = await backend.execute('py --version');
+    const pyCheck = await executeProbeCommand('py --version', backend);
     if (pyCheck.exitCode === 0) {
-      const pyExec = await backend.execute('py -c "import sys; print(sys.executable)"');
+      const pyExec = await executeProbeCommand('py -c "import sys; print(sys.executable)"', backend);
       if (pyExec.exitCode === 0 && pyExec.output) {
         const detected = pyExec.output.split(/[\r\n]+/).map(l => l.trim()).find(Boolean);
         if (detected) return { available: true, path: detected };
@@ -160,11 +192,11 @@ async function probeGlobalPython(backend: CommandExecutionBackend): Promise<{ av
 /**
  * 探测当前宿主机中真实可用的全局 Node.js 路径
  */
-async function probeGlobalNode(backend: CommandExecutionBackend): Promise<{ available: boolean; path?: string }> {
+async function probeGlobalNode(backend?: CommandExecutionBackend): Promise<{ available: boolean; path?: string }> {
   const isWindows = process.platform === 'win32';
   try {
     const probeCmd = isWindows ? 'where.exe node' : 'which node';
-    const result = await backend.execute(probeCmd);
+    const result = await executeProbeCommand(probeCmd, backend);
     if (result.exitCode === 0 && result.output) {
       const lines = result.output.split(/[\r\n]+/).map(line => line.trim()).filter(Boolean);
       if (lines.length > 0) {
@@ -255,7 +287,187 @@ async function attemptInstallGlobalNode(backend: CommandExecutionBackend): Promi
 }
 
 /**
- * 执行前动态检测当前电脑中真实可用的 Python 与 Node 全局绝对路径。
+ * 探测或推导当前宿主机全局 npm node_modules 目录绝对路径
+ * 
+ * @param backend 可选的命令执行后端
+ * @param nodePath 可选的已探测 Node 真实路径
+ * @returns 全局 node_modules 物理绝对路径
+ */
+export async function resolveGlobalNodeModulesPath(
+  backend?: CommandExecutionBackend,
+  nodePath?: string,
+): Promise<string | undefined> {
+  // 1. 若提供了已探测到的 nodePath，优先基于其安装目录推导全局 node_modules（速度最快且最准）
+  if (nodePath) {
+    const directModules = path.join(path.dirname(nodePath), 'node_modules');
+    if (existsSync(directModules)) {
+      return directModules;
+    }
+  }
+
+  // 2. 通过 backend 尝试执行 npm root -g
+  if (backend) {
+    try {
+      const result = await backend.execute('npm root -g');
+      if (result.exitCode === 0 && result.output) {
+        const detected = result.output.split(/[\r\n]+/).map(l => l.trim()).find(Boolean);
+        if (detected && existsSync(detected)) {
+          return detected;
+        }
+      }
+    } catch {
+      // 忽略探测异常
+    }
+  }
+
+  // 3. 检查系统当前已有的 NODE_PATH 环境变量
+  if (process.env.NODE_PATH && existsSync(process.env.NODE_PATH)) {
+    return process.env.NODE_PATH;
+  }
+
+  // 4. 兜底扫描常见全局安装路径
+  const isWindows = process.platform === 'win32';
+  if (isWindows) {
+    const candidatePaths = [
+      'E:\\nodejs\\node_modules',
+      'C:\\Program Files\\nodejs\\node_modules',
+      'C:\\Program Files (x86)\\nodejs\\node_modules',
+    ];
+    const appData = process.env.APPDATA;
+    if (appData) {
+      candidatePaths.push(path.join(appData, 'npm', 'node_modules'));
+    }
+    const localAppData = process.env.LOCALAPPDATA;
+    if (localAppData) {
+      candidatePaths.push(path.join(localAppData, 'Programs', 'node', 'node_modules'));
+    }
+    for (const cand of candidatePaths) {
+      if (cand && existsSync(cand)) {
+        return cand;
+      }
+    }
+  } else {
+    const candidatePaths = [
+      '/usr/local/lib/node_modules',
+      '/usr/lib/node_modules',
+    ];
+    for (const cand of candidatePaths) {
+      if (existsSync(cand)) {
+        return cand;
+      }
+    }
+  }
+
+  return undefined;
+}
+
+/**
+ * 组装宿主机运行环境的完整环境变量。
+ * 确保真实全局 Python、Scripts (pip)、Node 目录前置置顶于 PATH，
+ * 并注入宿主机全局 node_modules 路径至 NODE_PATH。
+ */
+export async function buildHostExecutionEnvironment(
+  backend?: CommandExecutionBackend,
+): Promise<{
+  env: Record<string, string>;
+  pythonPath?: string;
+  nodePath?: string;
+  globalNodeModulesPath?: string;
+}> {
+  const hostEnv: Record<string, string> = {
+    ...process.env as Record<string, string>,
+  };
+
+  // 1. 探测宿主机全局 Python 真实路径（自动排除 WindowsApps 占位桩）
+  const pythonProbe = await probeGlobalPython(backend);
+  // 2. 探测宿主机全局 Node.js 真实路径
+  const nodeProbe = await probeGlobalNode(backend);
+  // 3. 探测宿主机全局 node_modules 物理绝对路径
+  const globalNodeModulesPath = await resolveGlobalNodeModulesPath(backend, nodeProbe.path);
+
+  // 4. 将全局 Python 及 Scripts (pip) 目录、Node 目录置顶注入 PATH 前端
+  const prependPaths: string[] = [];
+  if (pythonProbe.available && pythonProbe.path) {
+    const pyDir = path.dirname(pythonProbe.path);
+    prependPaths.push(pyDir);
+    const pyScriptsDir = path.join(pyDir, 'Scripts');
+    if (existsSync(pyScriptsDir)) {
+      prependPaths.push(pyScriptsDir);
+    }
+  }
+  if (nodeProbe.available && nodeProbe.path) {
+    const nodeDir = path.dirname(nodeProbe.path);
+    prependPaths.push(nodeDir);
+  }
+
+  if (prependPaths.length > 0) {
+    const currentPath = hostEnv.PATH || hostEnv.Path || '';
+    const newPath = [...prependPaths, currentPath].filter(Boolean).join(path.delimiter);
+    hostEnv.PATH = newPath;
+    hostEnv.Path = newPath;
+  }
+
+  // 5. 注入全局 NODE_PATH，确保 Node 脚本能够直接 require 全局安装的 docx / pptxgenjs 等包
+  if (globalNodeModulesPath) {
+    hostEnv.NODE_PATH = hostEnv.NODE_PATH
+      ? `${globalNodeModulesPath}${path.delimiter}${hostEnv.NODE_PATH}`
+      : globalNodeModulesPath;
+  }
+
+  return {
+    env: hostEnv,
+    pythonPath: pythonProbe.path,
+    nodePath: nodeProbe.path,
+    globalNodeModulesPath,
+  };
+}
+
+/**
+ * 提前检测全局 node_modules 中已存在的常用依赖包
+ */
+export function inspectInstalledNodePackages(globalNodeModulesPath?: string): string[] {
+  if (!globalNodeModulesPath || !existsSync(globalNodeModulesPath)) {
+    return [];
+  }
+  const commonPackages = ['docx', 'pptxgenjs', 'xlsx', 'exceljs', 'pdf-lib', 'sharp'];
+  const installed: string[] = [];
+  for (const pkg of commonPackages) {
+    if (existsSync(path.join(globalNodeModulesPath, pkg))) {
+      installed.push(pkg);
+    }
+  }
+  return installed;
+}
+
+/**
+ * 提前检测全局 Python 环境中已存在的常用依赖包
+ */
+export async function inspectInstalledPythonPackages(
+  backend: CommandExecutionBackend,
+  pythonPath?: string,
+): Promise<string[]> {
+  if (!pythonPath) {
+    return [];
+  }
+  const commonPackages = ['docx', 'openpyxl', 'pptx', 'pandas', 'pypdf', 'reportlab', 'requests'];
+  try {
+    const pkgArgs = commonPackages.join(' ');
+    const probeCmd = `"${pythonPath}" -c "import importlib.util, sys; print(','.join([p for p in sys.argv[1:] if importlib.util.find_spec(p) is not None]))" ${pkgArgs}`;
+    const result = await backend.execute(probeCmd);
+    if (result.exitCode === 0 && result.output) {
+      const outputLine = result.output.split(/[\r\n]+/).map(l => l.trim()).find(Boolean);
+      if (outputLine) {
+        return outputLine.split(',').map(p => p.trim()).filter(Boolean);
+      }
+    }
+  } catch {
+    // 忽略异常
+  }
+  return [];
+}
+
+/**
+ * 执行前动态检测当前电脑中真实可用的 Python 与 Node 全局绝对路径以及已预装的常用依赖包。
  * 遵循规范：先检测系统全局环境；已有则直接使用避免重复安装；
  * 若全局缺失对应环境，则通过系统包管理器（方案A）全局安装到系统目录并直接复用。
  */
@@ -274,11 +486,21 @@ export async function inspectRuntimeAvailability(backend: CommandExecutionBacken
     nodeProbe = await attemptInstallGlobalNode(backend);
   }
 
+  // 3. 探测全局 Node node_modules 路径及已安装常用依赖
+  const globalNodeModulesPath = await resolveGlobalNodeModulesPath(backend, nodeProbe.path);
+  const installedNodePackages = inspectInstalledNodePackages(globalNodeModulesPath);
+
+  // 4. 探测全局 Python 已安装常用依赖
+  const installedPythonPackages = await inspectInstalledPythonPackages(backend, pythonProbe.path);
+
   return {
     pythonAvailable: pythonProbe.available,
     nodeAvailable: nodeProbe.available,
     pythonPath: pythonProbe.path,
     nodePath: nodeProbe.path,
+    globalNodeModulesPath,
+    installedNodePackages,
+    installedPythonPackages,
   };
 }
 
@@ -1902,8 +2124,18 @@ export class DeepAgentExecutor implements AgentExecutor {
     let localOutputsRecorded = false;
     let localExportedPaths: string[] = [];
     const runtimeAvailability = await inspectRuntimeAvailability(backend);
+
+    // 格式化已检测到的全局预装依赖列表
+    const nodePackagesText = runtimeAvailability.installedNodePackages && runtimeAvailability.installedNodePackages.length > 0
+      ? `【全局已具备 Node 依赖】：已检测到系统预装 ${runtimeAvailability.installedNodePackages.map(p => `\`${p}\``).join('、')}。已配置全局 NODE_PATH，脚本中可直接 require('<依赖名>') 使用，严禁重复执行 npm install 下载这些依赖，绝不要向用户输出“正在下载 xxxx”。`
+      : '【Node 依赖】：未检测到全局预装常用文档库。';
+
+    const pythonPackagesText = runtimeAvailability.installedPythonPackages && runtimeAvailability.installedPythonPackages.length > 0
+      ? `【全局已具备 Python 依赖】：已检测到系统预装 ${runtimeAvailability.installedPythonPackages.map(p => `\`${p}\``).join('、')}。脚本中可直接 import 使用，严禁重复下载或向用户输出“正在下载 xxxx”。`
+      : '【Python 依赖】：未检测到全局预装常用文档库。';
+
     const pythonExecutableGuidance = runtimeAvailability.pythonPath
-      ? `检测到当前电脑全局 Python 真实路径为：\`${runtimeAvailability.pythonPath}\`（已具备常用依赖）。执行 Python 脚本时必须优先直接调用该完整绝对路径（例如在命令行中使用 \`"${runtimeAvailability.pythonPath}" 脚本路径.py\`），严禁执行 py/python install、严禁重复下载或在任务工作区创建 Python 运行环境。`
+      ? `检测到当前电脑全局 Python 真实路径为：\`${runtimeAvailability.pythonPath}\`。执行 Python 脚本时必须优先直接调用该完整绝对路径（例如在命令行中使用 \`"${runtimeAvailability.pythonPath}" 脚本路径.py\`），严禁执行 py/python install、严禁在任务工作区创建 Python 运行环境。`
       : '当前电脑未检测到可用 Python。若任务需要 Python，请向用户提示或按全局规范安装，严禁在任务工作区内创建环境或下载运行时。';
     const nodeExecutableGuidance = runtimeAvailability.nodePath
       ? `检测到当前电脑全局 Node 真实路径为：\`${runtimeAvailability.nodePath}\`。执行 Node 脚本时必须优先直接调用该完整绝对路径，严禁在任务工作区重新安装 Node 运行时。`
@@ -1912,12 +2144,13 @@ export class DeepAgentExecutor implements AgentExecutor {
     const runtimeEnvironmentConstraint = [
       '【Python / Node 运行环境规则（自适应系统全局环境，必须严格遵守）】：',
       `执行器预检结果：Python ${runtimeAvailability.pythonAvailable ? '全局可用' : '不可用'}；Node ${runtimeAvailability.nodeAvailable ? '全局可用' : '不可用'}。`,
-      `1. 【Python 路径】：${pythonExecutableGuidance}`,
-      `2. 【Node 路径】：${nodeExecutableGuidance}`,
-      '3. 严禁在任务工作区内创建任何 Python 虚拟环境（如 venv、.venv、virtualenv 等目录）或生成环境相关配置文件。',
-      '4. 严禁使用 pip --target/--prefix/--root 等参数将依赖包装入任务工作区。',
-      '5. 若运行脚本提示缺少 Python 第三方依赖包（例如 ModuleNotFoundError），严禁在工作区自建虚拟环境或执行 py install，应使用系统全局 pip 安装（如 pip install <包名>），或在最终回复中明确提示用户在系统环境中安装对应依赖。',
-      '6. 执行器已在后端配置命令拦截守卫，凡尝试在工作区创建虚拟环境或执行 py install 的命令均会被系统直接拒绝。',
+      `1. 【Python 环境与依赖】：${pythonExecutableGuidance} ${pythonPackagesText}`,
+      `2. 【Node 环境与依赖】：${nodeExecutableGuidance} ${nodePackagesText}`,
+      '3. 【按需原则（先检测已有，有则直接调用，无才下载）】：系统已提前检查全局环境。对于上述已预装的依赖包（如 docx、pptx 等），必须直接编写并调用脚本执行，严禁无故重复下载，绝不要在对话中声称“正在下载/安装依赖”；只有在脚本实际执行报错且确认全局确实缺失某特定依赖时，才允许执行系统全局安装。',
+      '4. 严禁在任务工作区内创建任何 Python 虚拟环境（如 venv、.venv、virtualenv 等目录）或生成环境相关配置文件。',
+      '5. 严禁使用 pip --target/--prefix/--root 等参数将依赖包装入任务工作区。',
+      '6. 若确实缺少上述列表之外的依赖包，严禁在工作区自建虚拟环境，应使用系统全局安装（例如 pip install <包名> 或 npm install -g <包名>），或在最终回复中明确提示用户在系统环境中安装对应依赖。',
+      '7. 执行器已在后端配置命令拦截守卫，凡尝试在工作区创建虚拟环境或执行 py install 的命令均会被系统直接拒绝。',
     ].join('\n');
 
     const fileExecutionConstraintPrompt = isSandbox
@@ -1926,17 +2159,18 @@ export class DeepAgentExecutor implements AgentExecutor {
         '【文件生成规范（必须严格遵守）】：',
         '1. 当前运行位于独立的本地 Docker 沙箱。创建、修改、生成或导出文件时，必须通过工具在沙箱内完成，禁止将执行过程视为对物理工作区的直接写入。',
         '2. 沙箱运行成功结束后，应用只会回传文档报告类（.docx/.doc、.xlsx/.xls/.csv、.pptx/.ppt、.pdf、.md/.markdown、.txt）、图片（.png、.jpg/.jpeg、.gif、.svg、.webp）及音视频等交付成果文件（大小写不敏感）；.js、.py、日志和依赖文件仅保留在沙箱目录供执行参考，不得作为成果宣称已交付。',
-        '3. 文件工具统一使用虚拟路径（如 /deliverables/report.md），禁止传入 /workspace/...；Shell 当前目录已是独立工作区，只能使用相对路径（如 deliverables/report.md）。',
+        '3. 产物文件默认直接保存在工作区根目录（如 /report.docx 或相对路径 report.docx），禁止传入 /workspace/...；除非用户明确要求指定子目录，否则无需专门创建 deliverables 等子文件夹。',
         '4. 用户要求修改、完善、继续编辑、改名或调整已有文件时，必须先用 ls 或 glob 确认唯一的原文件；内容修改应直接 edit_file 原路径，改名必须使用 mv 原路径 新路径，禁止复制后保留原文件。',
         '5. 若未找到原文件或匹配到多个候选文件，必须向用户澄清，不能自行新建替代文件；用户未明确要求修改已有文件时，应视为新建文件，不得删除或覆盖已有文件。',
         '6. 发生改名或删除时，成功执行 mv/rm 后必须写入 /.stclaw-file-changes.json，格式为 {"changes":[{"type":"rename","sourcePath":"初稿.docx","targetPath":"终稿.docx"}]} 或 {"changes":[{"type":"delete","targetPath":"旧文件.docx"}]}；未提交该清单时应用不会删除宿主机文件。',
-        `7. 工具调用仍只使用 Docker 虚拟路径或相对路径（如 deliverables/report.md）；在回复中说明产物时，仅需指出相对路径或成果名称。严禁自行凭空断言文件已保存到宿主机绝对物理路径，应用在运行完成并成功回传后会自动为用户展示已同步的本地绝对路径。`,
+        `7. 工具调用使用 Docker 虚拟路径（如 /report.docx）或相对路径（如 report.docx）；在回复中说明产物时，仅需指出文件名或相对路径。严禁自行凭空断言文件已保存到宿主机绝对物理路径，应用在运行完成并成功回传后会自动为用户展示已同步的本地绝对路径。`,
       ].join('\n')
       : [
         '【本地工作区文件规范】：',
-        '1. 当前运行直接绑定任务的本地工作区。文件工具统一使用虚拟路径（如 /deliverables/report.md），不要传入宿主机绝对路径；Shell 当前目录已是该工作区。',
-        '2. 严禁在未真正发起工具调用生成物理文件的情况下，口头虚构或声称“文件已成功生成”。',
-        '3. 只有在工具成功写入并确认物理文件存在后，方可在最终回复中告知用户文件路径（在回复中可指出 deliverables/... 相对路径或成果名称，系统在呈现给用户时会自动转换为宿主机完整绝对物理路径）。',
+        '1. 当前运行直接绑定任务的本地工作区。产物文件默认直接保存在当前工作区根目录（例如直接输出 /report.docx 或在脚本中直接保存为 report.docx）；除非用户明确要求指定子目录，否则无需专门建立 deliverables 文件夹。Shell 命令行与脚本执行时当前工作目录已是该工作区根目录。',
+        '2. 在命令行执行脚本或脚本代码内部读写保存文件时，请始终使用相对路径（例如命令行中使用 python gen_script.py，脚本代码中直接保存为 doc.save("xxx.docx") 或 open("xxx.txt")），严禁在脚本代码内使用以 "/" 开头的绝对路径，避免在 Windows 宿主机上被误解析为系统盘驱动器根目录（如 C:\\xxx.docx）。',
+        '3. 严禁在未真正发起工具调用生成物理文件的情况下，口头虚构或声称“文件已成功生成”。',
+        '4. 只有在工具成功写入并确认物理文件存在后，方可在最终回复中告知用户文件路径（在回复中指出产物文件名或相对路径即可，系统在呈现给用户时会自动转换为宿主机完整绝对物理路径）。',
       ].join('\n');
     const fileWriteCompletionConstraint = fileWriteRequired
       ? [
@@ -2512,14 +2746,27 @@ export class DeepAgentExecutor implements AgentExecutor {
       }
 
       // 交付校验失败时不沿用模型可能误报“已完成”的回复，改为明确的用户提示。
-      let completedMessage = deliveryValidationMessages.length > 0
-        ? deliveryValidationMessages.join('\n\n')
-        : failedToolSummaries.length > 0
-        ? [
+      // 若 Agent 已经成功生成并交付了有效文件/成果，且无未解决的技能配置问题，
+      // 则执行过程中的自愈性工具报错（如编辑重试、临时异常后修复）不应作为失败原因置顶展示给用户。
+      let completedMessage: string;
+      if (deliveryValidationMessages.length > 0) {
+        // 交付校验未通过（如要求写文件但实际未能生成），展示校验提示，若有工具报错则一并附带以助排查
+        completedMessage = [
+          deliveryValidationMessages.join('\n\n'),
+          failedToolSummaries.length > 0
+            ? `工具执行失败原因：\n${failedToolSummaries.map(item => `- ${item}`).join('\n')}`
+            : '',
+        ].filter(Boolean).join('\n\n');
+      } else if (hasSkillConfigurationIssue && failedToolSummaries.length > 0) {
+        // 存在未配置的技能问题（如缺少必要的外部服务凭据或密钥），向用户提示失败原因
+        completedMessage = [
           `工具执行失败原因：\n${failedToolSummaries.map(item => `- ${item}`).join('\n')}`,
           finalMessage,
-        ].join('\n\n')
-        : finalMessage;
+        ].filter(Boolean).join('\n\n');
+      } else {
+        // 成果已成功生成交付或正常交互完成，直接采用最终助手消息，避免被中间自愈过程中的临时报错干扰
+        completedMessage = finalMessage;
+      }
 
       // 无论沙箱还是本地模式，均确保最终完成消息中的虚拟路径与 deliverables/... 相对路径转换为本地宿主机真实绝对路径
       const containerWorkspaceRoot = isSandbox && isDockerSandboxBackend(backend)
@@ -2878,9 +3125,14 @@ export class DeepAgentExecutor implements AgentExecutor {
     await cleanupLegacyWorkspaceSkillCache(rootDir);
 
     if (context.task.permissionMode === 'full_access') {
+      // 预先组装宿主机完整运行环境：探测真实 Python 与 Node 路径并置顶 PATH，注入全局 node_modules 至 NODE_PATH
+      const hostEnvSetup = await buildHostExecutionEnvironment();
+
       const backend = await LocalShellBackend.create({
         rootDir,
         virtualMode: true,
+        inheritEnv: true,
+        env: hostEnvSetup.env,
       });
       const restoreRuntimeProvisioningGuard = installWorkspaceRuntimeProvisioningGuard(backend);
       const restoreSkillGuard = installWorkspaceSkillVirtualPathGuard(backend, getGlobalSkillsRoot());
@@ -2888,6 +3140,9 @@ export class DeepAgentExecutor implements AgentExecutor {
         runId: context.run.id,
         taskId: context.task.id,
         permissionMode: context.task.permissionMode,
+        pythonPath: hostEnvSetup.pythonPath,
+        nodePath: hostEnvSetup.nodePath,
+        globalNodeModulesPath: hostEnvSetup.globalNodeModulesPath,
       });
 
       // 非 craft 模式下禁止写文件和修改文件。

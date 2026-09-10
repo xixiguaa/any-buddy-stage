@@ -18,6 +18,8 @@ STclaw 将 Agent 从聊天窗口带入本地工作台。每个任务都可以携
 - 工作模式与权限分离：`ask`、`plan`、`craft` 决定 Agent 如何工作；`read_write`、`full_access` 决定 Agent 可以做什么。
 - 安全的命令审批：在 `read_write` 模式下，执行本地命令前会请求确认；审批通过后会在原运行流中恢复，不会从头重新执行工具链。
 - 全局技能目录：技能统一从 `~/.stclaw/skills/<skillId>/SKILL.md` 加载，并在运行时镜像到当前工作区缓存。
+- 宿主机环境与全局依赖智能复用：前置探测系统全局 Python 与 Node.js 环境及常用依赖包（如 `docx`、`python-docx` 等），将真实路径置顶注入子进程 `PATH` 与 `NODE_PATH`，避免新任务重复安装与工作区冗余依赖。
+- 成果交付校验与报错自愈：支持真实工作区物理产物扫描与交付校验；在 Agent 成功生成成果后，中间自愈过程的临时重试错误不会干扰最终展示。
 - 可扩展架构：共享 IPC 契约、预加载桥接、主进程服务和工具注册表保持清晰的边界。
 
 ## 工作模式与权限
@@ -62,6 +64,14 @@ STclaw 将 Agent 的工作方式与能力边界分开配置，避免将产品意
 默认 `read_write` 权限使用本机 Docker CLI。所有默认权限任务共享一个全局容器，并按任务串行复用；每个工作区在容器内使用 `/workspace/<工作区文件夹名>` 独立目录，应用退出时会关闭该容器。`full_access` 使用本地 `LocalShellBackend`，不经过 Docker。
 
 容器需要提供 POSIX shell、`base64`、`dirname`、`mkdir` 和 `tr` 等基础命令。Docker 镜像和命令超时时间由代码内置常量控制。`SANDBOX_DOCKER_MAX_OUTPUT_BYTES` 和 `SANDBOX_DOCKER_MAX_TRANSFER_BYTES` 分别控制命令输出上限和文件传输上限。
+
+### 任务执行环境与依赖复用
+
+当任务在本地环境（`full_access`）或需执行 Python / Node.js 脚本时：
+
+- **全局环境前置探测**：执行器会自动探测宿主机真实 `python`（及 `Scripts` 目录）与 `node` 路径，剔除 WindowsApps 占位桩，将真实执行路径置顶注入到子进程 `PATH` 最前端。
+- **全局依赖自动映射**：自动探测全局已安装的常用依赖（如 Node.js 的 `docx`、`pptxgenjs`；Python 的 `python-docx`、`openpyxl` 等），并将全局模块路径注入 `NODE_PATH`。Agent 开启新任务或新对话时将直接复用现有包，无需反复安装或声称“正在下载”。
+- **环境缺失全局补全**：若系统全局缺失 Python 或 Node.js，执行器会尝试调用系统包管理器（如 winget）全局安装并供后续所有任务复用，避免在各个任务工作区重复配置或创建虚拟环境。
 
 ### stclaw.ini 配置
 
