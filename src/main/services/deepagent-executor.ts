@@ -540,8 +540,8 @@ const hideTaskToolMiddleware = createMiddleware({
 
 type GatewayContentBlock = Record<string, unknown>;
 
-/** 将图片 Block 转换为 OpenAI 兼容网关接受的 image_url 格式 */
-export function normalizeGatewayImageContent(content: unknown): unknown {
+/** 将图片、文件等多模态 Block 转换为 OpenAI / LiteLLM 兼容网关接受的格式 */
+export function normalizeGatewayImageContent(content: unknown, defaultFilename?: string): unknown {
   if (!Array.isArray(content)) return content;
 
   let changed = false;
@@ -550,7 +550,77 @@ export function normalizeGatewayImageContent(content: unknown): unknown {
       return item;
     }
     const block = item as GatewayContentBlock;
-    // 处理标准 image 类型 Block，转换为 OpenAI 兼容的 image_url
+
+    // 1. 处理文件类型 Block (如 deepagents 的 read_file 读取 PDF 等非文本文件产生的 Block)
+    if (block.type === 'file') {
+      changed = true;
+      const fileObj = (block.file && typeof block.file === 'object') ? (block.file as Record<string, unknown>) : null;
+
+      // 1.1 如果已经包含了合规的 file_id 或 file_data，保持结构完整
+      if (fileObj && (fileObj.file_id || fileObj.file_data)) {
+        return block;
+      }
+
+      // 1.2 如果根级直接带有 file_id
+      if (typeof block.file_id === 'string' && block.file_id) {
+        return {
+          type: 'file',
+          file: {
+            file_id: block.file_id,
+            ...(typeof block.filename === 'string' ? { filename: block.filename } : {}),
+          },
+        };
+      }
+
+      // 1.3 提取 base64 数据与 MIME 类型，构造符合 OpenAI / LiteLLM 规范的 file_data
+      const rawData = typeof block.data === 'string' && block.data
+        ? block.data
+        : (typeof fileObj?.data === 'string' && fileObj.data ? fileObj.data : '');
+      const rawFileData = typeof block.file_data === 'string' && block.file_data
+        ? block.file_data
+        : (typeof fileObj?.file_data === 'string' && fileObj.file_data ? fileObj.file_data : '');
+
+      const filename = (typeof (block.metadata as Record<string, unknown> | undefined)?.filename === 'string' && (block.metadata as Record<string, unknown>).filename)
+        || (typeof block.filename === 'string' && block.filename)
+        || (typeof fileObj?.filename === 'string' && fileObj.filename)
+        || (typeof block.name === 'string' && block.name)
+        || defaultFilename
+        || 'document.pdf';
+
+      if (rawFileData) {
+        return {
+          type: 'file',
+          file: {
+            file_data: rawFileData,
+            filename,
+          },
+        };
+      }
+
+      if (rawData) {
+        const mimeType = (typeof block.mimeType === 'string' && block.mimeType)
+          || (typeof block.mime_type === 'string' && block.mime_type)
+          || (typeof fileObj?.mimeType === 'string' && fileObj.mimeType)
+          || (typeof fileObj?.mime_type === 'string' && fileObj.mime_type)
+          || 'application/pdf';
+        const fileData = rawData.startsWith('data:') ? rawData : `data:${mimeType};base64,${rawData}`;
+        return {
+          type: 'file',
+          file: {
+            file_data: fileData,
+            filename,
+          },
+        };
+      }
+
+      // 1.4 无有效数据时降级为文本占位，避免网关请求直接抛出 400 .messages: file must have a file_id or file_data
+      return {
+        type: 'text',
+        text: `[文件附件读取完成但内容未包含有效数据: ${(block.name as string) || (block.filename as string) || defaultFilename || '未命名文件'}]`,
+      };
+    }
+
+    // 2. 处理标准 image 类型 Block，转换为 OpenAI 兼容的 image_url
     if (block.type === 'image') {
       changed = true;
       if (typeof block.url === 'string' && block.url) {
@@ -560,7 +630,9 @@ export function normalizeGatewayImageContent(content: unknown): unknown {
         };
       }
       if (typeof block.data === 'string' && block.data) {
-        const mimeType = typeof block.mimeType === 'string' && block.mimeType ? block.mimeType : 'image/png';
+        const mimeType = typeof block.mimeType === 'string' && block.mimeType
+          ? block.mimeType
+          : (typeof block.mime_type === 'string' && block.mime_type ? block.mime_type : 'image/png');
         return {
           type: 'image_url',
           image_url: { url: `data:${mimeType};base64,${block.data}` },
@@ -572,19 +644,79 @@ export function normalizeGatewayImageContent(content: unknown): unknown {
         text: '[图片内容不可用，已忽略]',
       };
     }
+
+    // 3. 处理 audio 类型 Block，转换为 OpenAI 兼容的 input_audio
+    if (block.type === 'audio') {
+      changed = true;
+      if (typeof block.data === 'string' && block.data) {
+        const mimeType = typeof block.mimeType === 'string' && block.mimeType
+          ? block.mimeType
+          : (typeof block.mime_type === 'string' && block.mime_type ? block.mime_type : 'audio/wav');
+        const format = mimeType.replace(/^audio\//, '') || 'wav';
+        return {
+          type: 'input_audio',
+          input_audio: {
+            data: block.data,
+            format: format === 'mp3' ? 'mp3' : 'wav',
+          },
+        };
+      }
+      return {
+        type: 'text',
+        text: '[音频内容不可用，已忽略]',
+      };
+    }
+
     return item;
   });
 
   return changed ? normalizedContent : content;
 }
 
-/** 在模型请求发出前统一适配图片 Block */
+/** 在模型请求发出前统一适配多模态（图片/文件）Block，兼容 OpenAI / LiteLLM 格式规范 */
 const normalizeGatewayImageMiddleware = createMiddleware({
   name: 'STclawNormalizeGatewayImage',
   wrapModelCall(request, handler) {
+    // 建立工具调用与文件名称映射，方便为 ToolMessage 附件推导更有意义的文件名
+    const toolCallFilenameMap = new Map<string, string>();
+    for (const msg of request.messages || []) {
+      const recordMsg = msg as unknown as Record<string, unknown>;
+      if (recordMsg && typeof recordMsg === 'object' && 'tool_calls' in recordMsg && Array.isArray(recordMsg.tool_calls)) {
+        for (const tc of recordMsg.tool_calls as Array<{ id?: string; args?: Record<string, unknown> }>) {
+          if (tc && tc.id && tc.args && typeof tc.args === 'object' && typeof tc.args.file_path === 'string') {
+            const baseName = path.basename(tc.args.file_path);
+            if (baseName) {
+              toolCallFilenameMap.set(tc.id, baseName);
+            }
+          }
+        }
+      }
+    }
+
+    const normalizedMessages = (request.messages || []).map(message => {
+      if (!message) return message;
+      if (Array.isArray(message.content)) {
+        const recordMsg = message as unknown as Record<string, unknown>;
+        const toolCallId = recordMsg.tool_call_id as string | undefined;
+        const defaultFilename = toolCallId ? toolCallFilenameMap.get(toolCallId) : undefined;
+        const normalizedContent = normalizeGatewayImageContent(message.content, defaultFilename);
+        if (normalizedContent !== message.content) {
+          try {
+            message.content = normalizedContent as typeof message.content;
+            return message;
+          } catch {
+            return Object.assign(Object.create(Object.getPrototypeOf(message)), message, {
+              content: normalizedContent,
+            });
+          }
+        }
+      }
+      return message;
+    });
+
     return handler({
       ...request,
-      messages: request.messages,
+      messages: normalizedMessages,
     });
   },
 });
@@ -2224,6 +2356,8 @@ export class DeepAgentExecutor implements AgentExecutor {
           member.systemPrompt ? `角色专属提示词:\n${member.systemPrompt}` : '',
           '请用 Markdown 输出你的独立分析、建议和结论，即使任务较小也不要返回空内容。',
         ].filter(Boolean).join('\n'),
+        // 子 Agent 同样注册多模态网关规范化中间件，避免子 Agent 读取 PDF 时触发 400
+        middleware: [normalizeGatewayImageMiddleware],
       }));
       // 仅在专家团存在实际成员时才启用 task 子 Agent 工具，避免空列表暴露无可用类型的 task。
       const hasSubagents = subagents.length > 0;

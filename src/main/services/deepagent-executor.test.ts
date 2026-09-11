@@ -44,6 +44,54 @@ test('不完整图片内容块降级为文本，避免发送网关不支持的 i
   ]);
 });
 
+test('文件内容块(如 PDF)转换为 OpenAI / LiteLLM 兼容的 file_data 格式', () => {
+  assert.deepEqual(normalizeGatewayImageContent([
+    { type: 'file', mimeType: 'application/pdf', data: 'JVBERi0xLjQK...' },
+  ], 'sample.pdf'), [
+    {
+      type: 'file',
+      file: {
+        file_data: 'data:application/pdf;base64,JVBERi0xLjQK...',
+        filename: 'sample.pdf',
+      },
+    },
+  ]);
+});
+
+test('带有合规 file_id 或已格式化 file_data 的文件块保持原样，不重复包装', () => {
+  assert.deepEqual(normalizeGatewayImageContent([
+    { type: 'file', file: { file_id: 'file_123', filename: 'report.pdf' } },
+    { type: 'file', file_data: 'data:application/pdf;base64,QUJD', filename: 'report2.pdf' },
+    { type: 'file', file_id: 'file_456' },
+  ]), [
+    { type: 'file', file: { file_id: 'file_123', filename: 'report.pdf' } },
+    { type: 'file', file: { file_data: 'data:application/pdf;base64,QUJD', filename: 'report2.pdf' } },
+    { type: 'file', file: { file_id: 'file_456' } },
+  ]);
+});
+
+test('无有效数据的文件内容块降级为文本，避免网关报 400 file must have a file_id or file_data', () => {
+  assert.deepEqual(normalizeGatewayImageContent([
+    { type: 'file', name: 'missing.pdf' },
+  ]), [
+    { type: 'text', text: '[文件附件读取完成但内容未包含有效数据: missing.pdf]' },
+  ]);
+});
+
+test('音频内容块转换为 OpenAI 兼容的 input_audio 格式', () => {
+  assert.deepEqual(normalizeGatewayImageContent([
+    { type: 'audio', mimeType: 'audio/wav', data: 'UklGRg==' },
+  ]), [
+    {
+      type: 'input_audio',
+      input_audio: {
+        data: 'UklGRg==',
+        format: 'wav',
+      },
+    },
+  ]);
+});
+
 test('拒绝在任务工作区创建或定向安装 Python 运行环境', () => {
   assert.ok(getWorkspaceRuntimeProvisioningBlockReason('python -m venv venv'));
   assert.ok(getWorkspaceRuntimeProvisioningBlockReason('uv venv .venv'));
