@@ -44,37 +44,33 @@ test('不完整图片内容块降级为文本，避免发送网关不支持的 i
   ]);
 });
 
-test('文件内容块(如 PDF)转换为 OpenAI / LiteLLM 兼容的 file_data 格式', () => {
+test('文件内容块(如 PDF)安全降级为文本占位与操作引导，避免网关报 400 file must have a file_id or file_data', () => {
   assert.deepEqual(normalizeGatewayImageContent([
     { type: 'file', mimeType: 'application/pdf', data: 'JVBERi0xLjQK...' },
   ], 'sample.pdf'), [
     {
-      type: 'file',
-      file: {
-        file_data: 'data:application/pdf;base64,JVBERi0xLjQK...',
-        filename: 'sample.pdf',
-      },
+      type: 'text',
+      text: '[已读取二进制文件附件: sample.pdf。提示：当前文件属于二进制文档（如 PDF、Office 文档等），大模型无法直接从原始字节流中解析内容。请使用 execute 工具执行 Python 脚本（利用系统预装的 pypdf / openpyxl / python-docx 等库）提取文本或数据后再进行分析。]',
     },
   ]);
 });
 
-test('带有合规 file_id 或已格式化 file_data 的文件块保持原样，不重复包装', () => {
+test('任何带有 file_id 或文件数据的二进制文件块同样降级为文本，杜绝网关报错', () => {
   assert.deepEqual(normalizeGatewayImageContent([
     { type: 'file', file: { file_id: 'file_123', filename: 'report.pdf' } },
-    { type: 'file', file_data: 'data:application/pdf;base64,QUJD', filename: 'report2.pdf' },
-    { type: 'file', file_id: 'file_456' },
   ]), [
-    { type: 'file', file: { file_id: 'file_123', filename: 'report.pdf' } },
-    { type: 'file', file: { file_data: 'data:application/pdf;base64,QUJD', filename: 'report2.pdf' } },
-    { type: 'file', file: { file_id: 'file_456' } },
+    {
+      type: 'text',
+      text: '[已读取二进制文件附件: report.pdf。提示：当前文件属于二进制文档（如 PDF、Office 文档等），大模型无法直接从原始字节流中解析内容。请使用 execute 工具执行 Python 脚本（利用系统预装的 pypdf / openpyxl / python-docx 等库）提取文本或数据后再进行分析。]',
+    },
   ]);
 });
 
-test('无有效数据的文件内容块降级为文本，避免网关报 400 file must have a file_id or file_data', () => {
+test('缺失数据的二进制文件块同样安全降级为文本提示，避免网关报 400', () => {
   assert.deepEqual(normalizeGatewayImageContent([
     { type: 'file', name: 'missing.pdf' },
   ]), [
-    { type: 'text', text: '[文件附件读取完成但内容未包含有效数据: missing.pdf]' },
+    { type: 'text', text: '[已读取二进制文件附件: missing.pdf。提示：当前文件属于二进制文档（如 PDF、Office 文档等），大模型无法直接从原始字节流中解析内容。请使用 execute 工具执行 Python 脚本（利用系统预装的 pypdf / openpyxl / python-docx 等库）提取文本或数据后再进行分析。]' },
   ]);
 });
 

@@ -552,71 +552,22 @@ export function normalizeGatewayImageContent(content: unknown, defaultFilename?:
     const block = item as GatewayContentBlock;
 
     // 1. 处理文件类型 Block (如 deepagents 的 read_file 读取 PDF 等非文本文件产生的 Block)
+    // 注意：各大兼容网关及大模型协议在 ToolMessage 中均不原生支持直接传输二进制 type: 'file' 块，
+    // 且直接发送原始 Base64 既极度浪费 Token 又会导致 400 校验报错（file must have a file_id or file_data）。
+    // 因此统一降级为文本占位与操作引导提示，引导 Agent 使用环境已具备的 Python 脚本库（如 pypdf/openpyxl）精准提取文本。
     if (block.type === 'file') {
       changed = true;
       const fileObj = (block.file && typeof block.file === 'object') ? (block.file as Record<string, unknown>) : null;
-
-      // 1.1 如果已经包含了合规的 file_id 或 file_data，保持结构完整
-      if (fileObj && (fileObj.file_id || fileObj.file_data)) {
-        return block;
-      }
-
-      // 1.2 如果根级直接带有 file_id
-      if (typeof block.file_id === 'string' && block.file_id) {
-        return {
-          type: 'file',
-          file: {
-            file_id: block.file_id,
-            ...(typeof block.filename === 'string' ? { filename: block.filename } : {}),
-          },
-        };
-      }
-
-      // 1.3 提取 base64 数据与 MIME 类型，构造符合 OpenAI / LiteLLM 规范的 file_data
-      const rawData = typeof block.data === 'string' && block.data
-        ? block.data
-        : (typeof fileObj?.data === 'string' && fileObj.data ? fileObj.data : '');
-      const rawFileData = typeof block.file_data === 'string' && block.file_data
-        ? block.file_data
-        : (typeof fileObj?.file_data === 'string' && fileObj.file_data ? fileObj.file_data : '');
-
       const filename = (typeof (block.metadata as Record<string, unknown> | undefined)?.filename === 'string' && (block.metadata as Record<string, unknown>).filename)
         || (typeof block.filename === 'string' && block.filename)
         || (typeof fileObj?.filename === 'string' && fileObj.filename)
         || (typeof block.name === 'string' && block.name)
         || defaultFilename
-        || 'document.pdf';
+        || '未命名文档';
 
-      if (rawFileData) {
-        return {
-          type: 'file',
-          file: {
-            file_data: rawFileData,
-            filename,
-          },
-        };
-      }
-
-      if (rawData) {
-        const mimeType = (typeof block.mimeType === 'string' && block.mimeType)
-          || (typeof block.mime_type === 'string' && block.mime_type)
-          || (typeof fileObj?.mimeType === 'string' && fileObj.mimeType)
-          || (typeof fileObj?.mime_type === 'string' && fileObj.mime_type)
-          || 'application/pdf';
-        const fileData = rawData.startsWith('data:') ? rawData : `data:${mimeType};base64,${rawData}`;
-        return {
-          type: 'file',
-          file: {
-            file_data: fileData,
-            filename,
-          },
-        };
-      }
-
-      // 1.4 无有效数据时降级为文本占位，避免网关请求直接抛出 400 .messages: file must have a file_id or file_data
       return {
         type: 'text',
-        text: `[文件附件读取完成但内容未包含有效数据: ${(block.name as string) || (block.filename as string) || defaultFilename || '未命名文件'}]`,
+        text: `[已读取二进制文件附件: ${filename}。提示：当前文件属于二进制文档（如 PDF、Office 文档等），大模型无法直接从原始字节流中解析内容。请使用 execute 工具执行 Python 脚本（利用系统预装的 pypdf / openpyxl / python-docx 等库）提取文本或数据后再进行分析。]`,
       };
     }
 
@@ -2443,7 +2394,7 @@ export class DeepAgentExecutor implements AgentExecutor {
           : []
         const attachmentText = attachments.length > 0
           ? [
-              '用户上传的附件（可通过文件工具读取）：',
+              '用户上传的附件（可通过文件工具读取；若为 PDF/Office 等二进制文档，请使用 Python/脚本提取内容）：',
               ...attachments.map(attachment => `- ${attachment.name || '未命名文件'}${attachment.mimeType ? ` (${attachment.mimeType})` : ''}: ${attachment.agentPath || '路径不可用'}`),
             ].join('\n')
           : ''
