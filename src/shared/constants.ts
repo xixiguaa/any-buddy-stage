@@ -1,7 +1,7 @@
 /**
  * 全局应用品牌名称常量
  */
-export const APP_NAME = 'STclaw'
+export const APP_NAME = 'anybuddy'
 
 /**
  * 默认新建工作区在磁盘文件系统上的目录名称 (例如: ~/STclaw)
