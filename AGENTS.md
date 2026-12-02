@@ -2,7 +2,7 @@
 
 ## 应用概览
 
-- STclaw 是一个 Electron Forge + Vite 桌面应用，使用 TypeScript、React 19、Ant Design、Zustand、SQLite、LangChain 和 DeepAgents。
+- anybuddy 是一个 Electron Forge + Vite 桌面应用，使用 TypeScript、React 19、Ant Design、Zustand、SQLite、LangChain 和 DeepAgents。
 - 主进程负责运行时、文件系统、SQLite、模型与工具调用；预加载层提供受控桥接；渲染进程负责 React 界面和状态管理。
 - 实际入口文件为 `src/main/index.ts`、`src/preload/index.ts` 和 `src/renderer/main.tsx`。Electron Forge 由 `forge.config.ts` 和 `vite.*.config.ts` 配置。
 
@@ -46,9 +46,9 @@
 - Agent 运行时由 `src/main/services/agent-runtime-service.ts` 协调，DeepAgents 执行位于 `src/main/services/deepagent-executor.ts`，项目工具在 `src/main/services/tool-registry-service.ts` 中注册。
 - 流式助手输出应保持暂态，直至运行完成。最终助手消息由 `AppService` 的 `completeRuntimeRun` 持久化。
 - 运行时补丁通过 `agent-run:task-changed:<taskId>` 到达渲染进程，并在 `src/renderer/stores/app-store.ts` 中合并；不要为每个流式 token 重建 `messages`。
-- 主状态存储在 Electron `app.getPath('userData')` 下的 `stclaw.db`，不在仓库中。
-- 模型和 MCP 配置会通过 `AppService` 镜像到 `~/.stclaw` 下的文件；请通过主进程服务 API 访问。
-- 全局技能目录为 `~/.stclaw/skills/<skillId>/SKILL.md`（或 `~/.stclaw/cache/skills`）。系统通过虚拟路径拦截就地映射，不再向工作区物理复制 `.system-skill-cache`。
+- 主状态存储在 Electron `app.getPath('userData')` 下的 `anybuddy.db`，不在仓库中。
+- 模型和 MCP 配置会通过 `AppService` 镜像到 `~/.anybuddy` 下的文件；请通过主进程服务 API 访问。
+- 全局技能目录为 `~/.anybuddy/skills/<skillId>/SKILL.md`（或 `~/.anybuddy/cache/skills`）。系统通过虚拟路径拦截就地映射，不再向工作区物理复制 `.system-skill-cache`。
 
 ## 界面与状态
 
