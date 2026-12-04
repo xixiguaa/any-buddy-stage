@@ -18,9 +18,9 @@ import type {
   TaskWorkspaceContext,
   WorkspaceSummary,
 } from '../../shared/types.js'
-import { createStclawClients } from '../api/clients.js'
+import { createAnybuddyClients } from '../api/clients.js'
 import { rendererApi } from '../api/bridge.js'
-import { useStclawClients } from '../api/context.js'
+import { useAnybuddyClients } from '../api/context.js'
 import { buildVisibleMessages, isPersistedFinalAssistantMessage } from './runtime-message-view.js'
 import { mergeTaskSummary } from './task-runtime-view.js'
 
@@ -87,6 +87,8 @@ type AppStoreState = {
   taskWorkspaces: TaskWorkspaceContext[]
   messages: Message[]
   streamingContentByMessageId: Record<string, string>
+  streamingThinkingByMessageId: Record<string, string>
+  streamingThinkingStatusByMessageId: Record<string, 'thinking' | 'done'>
   streamingCreatedAtByMessageId: Record<string, string>
   streamingMessageIdsByRun: Record<string, string[]>
   drafts: Record<string, TaskDraft>
@@ -151,7 +153,7 @@ let selectedTaskPatchRaf: number | null = null
 let selectedTaskPatchQueue: TaskRuntimePayload[] = []
 let selectedTaskPatchTaskId: string | null = null
 let selectedTaskPatchSubscriptionVersion = 0
-const RECENT_EXPERTS_STORAGE_KEY = 'stclaw.recentExperts'
+const RECENT_EXPERTS_STORAGE_KEY = 'anybuddy.recentExperts'
 const LEGACY_RECENT_EXPERTS_STORAGE_KEY = 'culclaw.recentExperts'
 const RECENT_EXPERTS_MAX_AGE_MS = 2 * 24 * 60 * 60 * 1000
 const STREAM_BATCH_FALLBACK_MS = 80
@@ -243,18 +245,24 @@ function removeStreamingMessage(
   streamingIdsByRun: Record<string, string[]>,
   runId: string,
   streamEventId: string,
+  streamingThinking: Record<string, string> = {},
+  streamingThinkingStatus: Record<string, 'thinking' | 'done'> = {},
 ) {
-  const hasContent = streamingContent[streamEventId] !== undefined
+  const hasContent = streamingContent[streamEventId] !== undefined || streamingThinking[streamEventId] !== undefined
   const runStreamIds = streamingIdsByRun[runId] ?? []
   if (!hasContent && !runStreamIds.includes(streamEventId)) {
     return {
       nextStreamingContent: streamingContent,
+      nextStreamingThinking: streamingThinking,
+      nextStreamingThinkingStatus: streamingThinkingStatus,
       nextStreamingCreatedAt: streamingCreatedAt,
       nextStreamingIdsByRun: streamingIdsByRun,
     }
   }
 
   const { [streamEventId]: _omit, ...nextStreamingContent } = streamingContent
+  const { [streamEventId]: _omitThinking, ...nextStreamingThinking } = streamingThinking
+  const { [streamEventId]: _omitThinkingStatus, ...nextStreamingThinkingStatus } = streamingThinkingStatus
   const { [streamEventId]: _omitCreatedAt, ...nextStreamingCreatedAt } = streamingCreatedAt
   const nextRunStreamIds = runStreamIds.filter(id => id !== streamEventId)
   const nextStreamingIdsByRun = nextRunStreamIds.length > 0
@@ -264,7 +272,13 @@ function removeStreamingMessage(
         return rest
       })()
 
-  return { nextStreamingContent, nextStreamingCreatedAt, nextStreamingIdsByRun }
+  return {
+    nextStreamingContent,
+    nextStreamingThinking,
+    nextStreamingThinkingStatus,
+    nextStreamingCreatedAt,
+    nextStreamingIdsByRun,
+  }
 }
 
 function removeStreamingRun(
@@ -272,21 +286,35 @@ function removeStreamingRun(
   streamingCreatedAt: Record<string, string>,
   streamingIdsByRun: Record<string, string[]>,
   runId: string,
+  streamingThinking: Record<string, string> = {},
+  streamingThinkingStatus: Record<string, 'thinking' | 'done'> = {},
 ) {
   const ids = streamingIdsByRun[runId] ?? []
   let nextStreamingContent = streamingContent
+  let nextStreamingThinking = streamingThinking
+  let nextStreamingThinkingStatus = streamingThinkingStatus
   let nextStreamingCreatedAt = streamingCreatedAt
   if (ids.length > 0) {
     nextStreamingContent = { ...streamingContent }
+    nextStreamingThinking = { ...streamingThinking }
+    nextStreamingThinkingStatus = { ...streamingThinkingStatus }
     nextStreamingCreatedAt = { ...streamingCreatedAt }
     for (const id of ids) {
       delete nextStreamingContent[id]
+      delete nextStreamingThinking[id]
+      delete nextStreamingThinkingStatus[id]
       delete nextStreamingCreatedAt[id]
     }
   }
 
   const { [runId]: _omit, ...nextStreamingIdsByRun } = streamingIdsByRun
-  return { nextStreamingContent, nextStreamingCreatedAt, nextStreamingIdsByRun }
+  return {
+    nextStreamingContent,
+    nextStreamingThinking,
+    nextStreamingThinkingStatus,
+    nextStreamingCreatedAt,
+    nextStreamingIdsByRun,
+  }
 }
 
 /**
@@ -294,6 +322,8 @@ function removeStreamingRun(
  */
 function buildStreamingState(messages: Message[], events: AgentEvent[]) {
   const streamingContentByMessageId: Record<string, string> = {}
+  const streamingThinkingByMessageId: Record<string, string> = {}
+  const streamingThinkingStatusByMessageId: Record<string, 'thinking' | 'done'> = {}
   const streamingCreatedAtByMessageId: Record<string, string> = {}
   const streamingMessageIdsByRun: Record<string, string[]> = {}
 
@@ -301,11 +331,19 @@ function buildStreamingState(messages: Message[], events: AgentEvent[]) {
     if (!isStreamingAgentMessageEvent(event) || hasPersistedStreamReplacement(messages, event.id)) {
       continue
     }
-    const content = event.payload.content
-    if (typeof content !== 'string' || content.length === 0) {
+    const content = typeof event.payload.content === 'string' ? event.payload.content : ''
+    const thinking = typeof event.payload.thinking === 'string' ? event.payload.thinking : ''
+    if (content.length === 0 && thinking.length === 0) {
       continue
     }
     streamingContentByMessageId[event.id] = content
+    if (thinking.length > 0) {
+      streamingThinkingByMessageId[event.id] = thinking
+      const status = event.payload.thinkingStatus === 'thinking' || event.payload.thinkingStatus === 'done'
+        ? event.payload.thinkingStatus
+        : 'done'
+      streamingThinkingStatusByMessageId[event.id] = status
+    }
     streamingCreatedAtByMessageId[event.id] = event.createdAt
     const existingIds = streamingMessageIdsByRun[event.runId] ?? []
     if (!existingIds.includes(event.id)) {
@@ -318,6 +356,13 @@ function buildStreamingState(messages: Message[], events: AgentEvent[]) {
       continue
     }
     streamingContentByMessageId[message.id] = message.content
+    if (typeof message.metadata?.thinking === 'string' && message.metadata.thinking.length > 0) {
+      streamingThinkingByMessageId[message.id] = message.metadata.thinking
+      const status = message.metadata.thinkingStatus === 'thinking' || message.metadata.thinkingStatus === 'done'
+        ? message.metadata.thinkingStatus
+        : 'done'
+      streamingThinkingStatusByMessageId[message.id] = status
+    }
     streamingCreatedAtByMessageId[message.id] = message.createdAt
     const existingIds = streamingMessageIdsByRun[message.runId] ?? []
     if (!existingIds.includes(message.id)) {
@@ -325,7 +370,13 @@ function buildStreamingState(messages: Message[], events: AgentEvent[]) {
     }
   }
 
-  return { streamingContentByMessageId, streamingCreatedAtByMessageId, streamingMessageIdsByRun }
+  return {
+    streamingContentByMessageId,
+    streamingThinkingByMessageId,
+    streamingThinkingStatusByMessageId,
+    streamingCreatedAtByMessageId,
+    streamingMessageIdsByRun,
+  }
 }
 
 function mergeTaskRuntimePayload(state: AppStoreState, taskId: string, payload: TaskRuntimePayload) {
@@ -337,7 +388,13 @@ function mergeTaskRuntimePayload(state: AppStoreState, taskId: string, payload: 
     const messages = buildVisibleMessages(payload.messages, payload.events)
     const activeRun = payload.runs.find(run => run.id === state.taskDetail?.lastRunId) ?? payload.runs[0]
     // snapshot 通常是初始全量，同时从流式事件恢复仍未被持久化消息替换的临时态。
-    const { streamingContentByMessageId, streamingCreatedAtByMessageId, streamingMessageIdsByRun } = buildStreamingState(
+    const {
+      streamingContentByMessageId,
+      streamingThinkingByMessageId,
+      streamingThinkingStatusByMessageId,
+      streamingCreatedAtByMessageId,
+      streamingMessageIdsByRun,
+    } = buildStreamingState(
       payload.messages,
       payload.events,
     )
@@ -362,6 +419,8 @@ function mergeTaskRuntimePayload(state: AppStoreState, taskId: string, payload: 
           })
         : state.tasks,
       streamingContentByMessageId,
+      streamingThinkingByMessageId,
+      streamingThinkingStatusByMessageId,
       streamingCreatedAtByMessageId,
       streamingMessageIdsByRun,
       taskDetail: state.taskDetail && state.taskDetail.id === taskId
@@ -392,6 +451,8 @@ function mergeTaskRuntimePayload(state: AppStoreState, taskId: string, payload: 
 
   let persistedMessages = state.messages.filter(message => !message.metadata?.synthetic)
   let nextStreamingContent = state.streamingContentByMessageId
+  let nextStreamingThinking = state.streamingThinkingByMessageId
+  let nextStreamingThinkingStatus = state.streamingThinkingStatusByMessageId
   let nextStreamingCreatedAt = state.streamingCreatedAtByMessageId
   let nextStreamingIdsByRun = state.streamingMessageIdsByRun
 
@@ -403,20 +464,49 @@ function mergeTaskRuntimePayload(state: AppStoreState, taskId: string, payload: 
       hasPersistedFinalAssistantForRun(persistedMessages, runId) &&
       hasPersistedStreamReplacementsForRun(persistedMessages, nextStreamingIdsByRun, runId)
     ) {
-      const cleared = removeStreamingRun(nextStreamingContent, nextStreamingCreatedAt, nextStreamingIdsByRun, runId)
+      const cleared = removeStreamingRun(
+        nextStreamingContent,
+        nextStreamingCreatedAt,
+        nextStreamingIdsByRun,
+        runId,
+        nextStreamingThinking,
+        nextStreamingThinkingStatus,
+      )
       nextStreamingContent = cleared.nextStreamingContent
+      nextStreamingThinking = cleared.nextStreamingThinking
+      nextStreamingThinkingStatus = cleared.nextStreamingThinkingStatus
       nextStreamingCreatedAt = cleared.nextStreamingCreatedAt
       nextStreamingIdsByRun = cleared.nextStreamingIdsByRun
     } else if (runId && hasPersistedStreamReplacement(persistedMessages, eventId)) {
-      const removed = removeStreamingMessage(nextStreamingContent, nextStreamingCreatedAt, nextStreamingIdsByRun, runId, eventId)
+      const removed = removeStreamingMessage(
+        nextStreamingContent,
+        nextStreamingCreatedAt,
+        nextStreamingIdsByRun,
+        runId,
+        eventId,
+        nextStreamingThinking,
+        nextStreamingThinkingStatus,
+      )
       nextStreamingContent = removed.nextStreamingContent
+      nextStreamingThinking = removed.nextStreamingThinking
+      nextStreamingThinkingStatus = removed.nextStreamingThinkingStatus
       nextStreamingCreatedAt = removed.nextStreamingCreatedAt
       nextStreamingIdsByRun = removed.nextStreamingIdsByRun
     } else {
-      const streamingContent = payload.event.payload?.content
-      if (typeof streamingContent === 'string' && streamingContent.length > 0) {
+      const streamingContent = typeof payload.event.payload?.content === 'string' ? payload.event.payload.content : ''
+      const streamingThinking = typeof payload.event.payload?.thinking === 'string' ? payload.event.payload.thinking : ''
+      const streamingThinkingStatus = payload.event.payload?.thinkingStatus === 'thinking' || payload.event.payload?.thinkingStatus === 'done'
+        ? payload.event.payload.thinkingStatus
+        : undefined
+      if (streamingContent.length > 0 || streamingThinking.length > 0) {
         if (nextStreamingContent[eventId] !== streamingContent) {
           nextStreamingContent = { ...nextStreamingContent, [eventId]: streamingContent }
+        }
+        if (streamingThinking.length > 0 && nextStreamingThinking[eventId] !== streamingThinking) {
+          nextStreamingThinking = { ...nextStreamingThinking, [eventId]: streamingThinking }
+        }
+        if (streamingThinkingStatus && nextStreamingThinkingStatus[eventId] !== streamingThinkingStatus) {
+          nextStreamingThinkingStatus = { ...nextStreamingThinkingStatus, [eventId]: streamingThinkingStatus }
         }
         if (!nextStreamingCreatedAt[eventId]) {
           nextStreamingCreatedAt = { ...nextStreamingCreatedAt, [eventId]: payload.event.createdAt }
@@ -439,8 +529,18 @@ function mergeTaskRuntimePayload(state: AppStoreState, taskId: string, payload: 
     const completedRunId = payload.message.runId
     const streamEventId = readStreamEventId(payload.message)
     if (completedRunId && streamEventId) {
-      const removed = removeStreamingMessage(nextStreamingContent, nextStreamingCreatedAt, nextStreamingIdsByRun, completedRunId, streamEventId)
+      const removed = removeStreamingMessage(
+        nextStreamingContent,
+        nextStreamingCreatedAt,
+        nextStreamingIdsByRun,
+        completedRunId,
+        streamEventId,
+        nextStreamingThinking,
+        nextStreamingThinkingStatus,
+      )
       nextStreamingContent = removed.nextStreamingContent
+      nextStreamingThinking = removed.nextStreamingThinking
+      nextStreamingThinkingStatus = removed.nextStreamingThinkingStatus
       nextStreamingCreatedAt = removed.nextStreamingCreatedAt
       nextStreamingIdsByRun = removed.nextStreamingIdsByRun
     }
@@ -449,8 +549,17 @@ function mergeTaskRuntimePayload(state: AppStoreState, taskId: string, payload: 
       isPersistedFinalAssistantMessage(payload.message, completedRunId) &&
       hasPersistedStreamReplacementsForRun(persistedMessages, nextStreamingIdsByRun, completedRunId)
     ) {
-      const cleared = removeStreamingRun(nextStreamingContent, nextStreamingCreatedAt, nextStreamingIdsByRun, completedRunId)
+      const cleared = removeStreamingRun(
+        nextStreamingContent,
+        nextStreamingCreatedAt,
+        nextStreamingIdsByRun,
+        completedRunId,
+        nextStreamingThinking,
+        nextStreamingThinkingStatus,
+      )
       nextStreamingContent = cleared.nextStreamingContent
+      nextStreamingThinking = cleared.nextStreamingThinking
+      nextStreamingThinkingStatus = cleared.nextStreamingThinkingStatus
       nextStreamingCreatedAt = cleared.nextStreamingCreatedAt
       nextStreamingIdsByRun = cleared.nextStreamingIdsByRun
     }
@@ -492,6 +601,8 @@ function mergeTaskRuntimePayload(state: AppStoreState, taskId: string, payload: 
     messages: nextMessages,
     tasks: nextTasks,
     streamingContentByMessageId: nextStreamingContent,
+    streamingThinkingByMessageId: nextStreamingThinking,
+    streamingThinkingStatusByMessageId: nextStreamingThinkingStatus,
     streamingCreatedAtByMessageId: nextStreamingCreatedAt,
     streamingMessageIdsByRun: nextStreamingIdsByRun,
     taskDetail: nextTaskDetail,
@@ -509,6 +620,8 @@ function mergeTaskRuntimePayloads(state: AppStoreState, taskId: string, payloads
   let nextApprovals = state.taskApprovals
   let persistedMessages = state.messages.filter(message => !message.metadata?.synthetic)
   let nextStreamingContent = state.streamingContentByMessageId
+  let nextStreamingThinking = state.streamingThinkingByMessageId
+  let nextStreamingThinkingStatus = state.streamingThinkingStatusByMessageId
   let nextStreamingCreatedAt = state.streamingCreatedAtByMessageId
   let nextStreamingIdsByRun = state.streamingMessageIdsByRun
   let taskDetail = state.taskDetail
@@ -541,20 +654,49 @@ function mergeTaskRuntimePayloads(state: AppStoreState, taskId: string, payloads
           hasPersistedFinalAssistantForRun(persistedMessages, runId) &&
           hasPersistedStreamReplacementsForRun(persistedMessages, nextStreamingIdsByRun, runId)
         ) {
-          const cleared = removeStreamingRun(nextStreamingContent, nextStreamingCreatedAt, nextStreamingIdsByRun, runId)
+          const cleared = removeStreamingRun(
+            nextStreamingContent,
+            nextStreamingCreatedAt,
+            nextStreamingIdsByRun,
+            runId,
+            nextStreamingThinking,
+            nextStreamingThinkingStatus,
+          )
           nextStreamingContent = cleared.nextStreamingContent
+          nextStreamingThinking = cleared.nextStreamingThinking
+          nextStreamingThinkingStatus = cleared.nextStreamingThinkingStatus
           nextStreamingCreatedAt = cleared.nextStreamingCreatedAt
           nextStreamingIdsByRun = cleared.nextStreamingIdsByRun
         } else if (runId && hasPersistedStreamReplacement(persistedMessages, eventId)) {
-          const removed = removeStreamingMessage(nextStreamingContent, nextStreamingCreatedAt, nextStreamingIdsByRun, runId, eventId)
+          const removed = removeStreamingMessage(
+            nextStreamingContent,
+            nextStreamingCreatedAt,
+            nextStreamingIdsByRun,
+            runId,
+            eventId,
+            nextStreamingThinking,
+            nextStreamingThinkingStatus,
+          )
           nextStreamingContent = removed.nextStreamingContent
+          nextStreamingThinking = removed.nextStreamingThinking
+          nextStreamingThinkingStatus = removed.nextStreamingThinkingStatus
           nextStreamingCreatedAt = removed.nextStreamingCreatedAt
           nextStreamingIdsByRun = removed.nextStreamingIdsByRun
         } else {
-          const streamingContent = payload.event.payload?.content
-          if (typeof streamingContent === 'string' && streamingContent.length > 0) {
+          const streamingContent = typeof payload.event.payload?.content === 'string' ? payload.event.payload.content : ''
+          const streamingThinking = typeof payload.event.payload?.thinking === 'string' ? payload.event.payload.thinking : ''
+          const streamingThinkingStatus = payload.event.payload?.thinkingStatus === 'thinking' || payload.event.payload?.thinkingStatus === 'done'
+            ? payload.event.payload.thinkingStatus
+            : undefined
+          if (streamingContent.length > 0 || streamingThinking.length > 0) {
             if (nextStreamingContent[eventId] !== streamingContent) {
               nextStreamingContent = { ...nextStreamingContent, [eventId]: streamingContent }
+            }
+            if (streamingThinking.length > 0 && nextStreamingThinking[eventId] !== streamingThinking) {
+              nextStreamingThinking = { ...nextStreamingThinking, [eventId]: streamingThinking }
+            }
+            if (streamingThinkingStatus && nextStreamingThinkingStatus[eventId] !== streamingThinkingStatus) {
+              nextStreamingThinkingStatus = { ...nextStreamingThinkingStatus, [eventId]: streamingThinkingStatus }
             }
             if (!nextStreamingCreatedAt[eventId]) {
               nextStreamingCreatedAt = { ...nextStreamingCreatedAt, [eventId]: payload.event.createdAt }
@@ -583,8 +725,18 @@ function mergeTaskRuntimePayloads(state: AppStoreState, taskId: string, payloads
       const completedRunId = payload.message.runId
       const streamEventId = readStreamEventId(payload.message)
       if (completedRunId && streamEventId) {
-        const removed = removeStreamingMessage(nextStreamingContent, nextStreamingCreatedAt, nextStreamingIdsByRun, completedRunId, streamEventId)
+        const removed = removeStreamingMessage(
+          nextStreamingContent,
+          nextStreamingCreatedAt,
+          nextStreamingIdsByRun,
+          completedRunId,
+          streamEventId,
+          nextStreamingThinking,
+          nextStreamingThinkingStatus,
+        )
         nextStreamingContent = removed.nextStreamingContent
+        nextStreamingThinking = removed.nextStreamingThinking
+        nextStreamingThinkingStatus = removed.nextStreamingThinkingStatus
         nextStreamingCreatedAt = removed.nextStreamingCreatedAt
         nextStreamingIdsByRun = removed.nextStreamingIdsByRun
       }
@@ -593,8 +745,17 @@ function mergeTaskRuntimePayloads(state: AppStoreState, taskId: string, payloads
         isPersistedFinalAssistantMessage(payload.message, completedRunId) &&
         hasPersistedStreamReplacementsForRun(persistedMessages, nextStreamingIdsByRun, completedRunId)
       ) {
-        const cleared = removeStreamingRun(nextStreamingContent, nextStreamingCreatedAt, nextStreamingIdsByRun, completedRunId)
+        const cleared = removeStreamingRun(
+          nextStreamingContent,
+          nextStreamingCreatedAt,
+          nextStreamingIdsByRun,
+          completedRunId,
+          nextStreamingThinking,
+          nextStreamingThinkingStatus,
+        )
         nextStreamingContent = cleared.nextStreamingContent
+        nextStreamingThinking = cleared.nextStreamingThinking
+        nextStreamingThinkingStatus = cleared.nextStreamingThinkingStatus
         nextStreamingCreatedAt = cleared.nextStreamingCreatedAt
         nextStreamingIdsByRun = cleared.nextStreamingIdsByRun
       }
@@ -635,6 +796,8 @@ function mergeTaskRuntimePayloads(state: AppStoreState, taskId: string, payloads
     messages: nextMessages,
     tasks: nextTasks,
     streamingContentByMessageId: nextStreamingContent,
+    streamingThinkingByMessageId: nextStreamingThinking,
+    streamingThinkingStatusByMessageId: nextStreamingThinkingStatus,
     streamingCreatedAtByMessageId: nextStreamingCreatedAt,
     streamingMessageIdsByRun: nextStreamingIdsByRun,
     taskDetail,
@@ -717,6 +880,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   taskWorkspaces: [],
   messages: [],
   streamingContentByMessageId: {},
+  streamingThinkingByMessageId: {},
+  streamingThinkingStatusByMessageId: {},
   streamingCreatedAtByMessageId: {},
   streamingMessageIdsByRun: {},
   drafts: {},
@@ -760,14 +925,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ recentExperts: [] })
   },
   async refreshTaskIndex() {
-    const clients = createStclawClients(rendererApi)
+    const clients = createAnybuddyClients(rendererApi)
     const result = await clients.task.list()
     if (result.ok) {
       set({ tasks: result.data })
     }
   },
   async bootstrap() {
-    const clients = createStclawClients(rendererApi)
+    const clients = createAnybuddyClients(rendererApi)
     const [tasksResult, workspacesResult, settingsResult, runsResult, runningTasksResult] = await Promise.all([
       clients.task.list(),
       clients.workspace.list(),
@@ -832,12 +997,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         taskEvents: [],
         taskApprovals: [],
         streamingContentByMessageId: {},
+        streamingThinkingByMessageId: {},
+        streamingThinkingStatusByMessageId: {},
         streamingCreatedAtByMessageId: {},
         streamingMessageIdsByRun: {},
       })
     }
 
-    const clients = createStclawClients(rendererApi)
+    const clients = createAnybuddyClients(rendererApi)
     const [taskResult, taskWorkspacesResult, messagesResult, draftResult, runsResult, eventsResult, approvalsResult] = await Promise.all([
       clients.task.get(taskId),
       clients.task.listWorkspaces(taskId),
@@ -910,6 +1077,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       taskEvents: eventsResult.ok ? eventsResult.data : state.taskEvents,
       taskApprovals: approvalsResult.ok ? approvalsResult.data : state.taskApprovals,
       streamingContentByMessageId: restoredStreamingState?.streamingContentByMessageId ?? state.streamingContentByMessageId,
+      streamingThinkingByMessageId: restoredStreamingState?.streamingThinkingByMessageId ?? state.streamingThinkingByMessageId,
+      streamingThinkingStatusByMessageId: restoredStreamingState?.streamingThinkingStatusByMessageId ?? state.streamingThinkingStatusByMessageId,
       streamingCreatedAtByMessageId: restoredStreamingState?.streamingCreatedAtByMessageId ?? state.streamingCreatedAtByMessageId,
       streamingMessageIdsByRun: restoredStreamingState?.streamingMessageIdsByRun ?? state.streamingMessageIdsByRun,
     }))
@@ -931,7 +1100,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     await get().selectTask(taskId)
   },
   async createTask(input: CreateTaskInput, initialMessage?: string, images?: string[], attachments?: TaskAttachment[]) {
-    const clients = createStclawClients(rendererApi)
+    const clients = createAnybuddyClients(rendererApi)
     const result = await clients.task.create(input)
     if (!result.ok) {
       throw new Error(result.error.message)
@@ -964,7 +1133,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     return task
   },
   async createWorkspace(input: CreateWorkspaceInput) {
-    const clients = createStclawClients(rendererApi)
+    const clients = createAnybuddyClients(rendererApi)
     const result = await clients.workspace.createFromPath(input)
     if (!result.ok) {
       throw new Error(result.error.message)
@@ -977,7 +1146,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     return undefined
   },
   async createWorkspaceFromFolderPicker() {
-    const clients = createStclawClients(rendererApi)
+    const clients = createAnybuddyClients(rendererApi)
     const picked = await clients.workspace.pickFolder()
     if (!picked.ok || !picked.data) {
       return undefined
@@ -998,7 +1167,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     })
   },
   async sendMessage(taskId: string, content: string, images?: string[], attachments?: TaskAttachment[]) {
-    const clients = createStclawClients(rendererApi)
+    const clients = createAnybuddyClients(rendererApi)
     const metadata = images?.length || attachments?.length ? { ...(images?.length ? { images } : {}), ...(attachments?.length ? { attachments } : {}) } : undefined
     const result = await clients.message.create(taskId, { content, role: 'user', metadata })
     if (!result.ok) {
@@ -1024,7 +1193,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
   async loadDraft(taskId: string) {
-    const clients = createStclawClients(rendererApi)
+    const clients = createAnybuddyClients(rendererApi)
     const result = await clients.draft.get(taskId)
     set(state => {
       const drafts = { ...state.drafts }
@@ -1069,7 +1238,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       },
     }))
 
-    const clients = createStclawClients(rendererApi)
+    const clients = createAnybuddyClients(rendererApi)
     const result = await clients.draft.save(taskId, draft)
     if (result.ok) {
       set(state => ({
@@ -1081,7 +1250,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
   async clearDraft(taskId: string) {
-    const clients = createStclawClients(rendererApi)
+    const clients = createAnybuddyClients(rendererApi)
     await clients.draft.clear(taskId)
     set(state => {
       const next = { ...state.drafts }
@@ -1090,7 +1259,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     })
   },
   async startRun(taskId: string) {
-    const clients = createStclawClients(rendererApi)
+    const clients = createAnybuddyClients(rendererApi)
     const result = await clients.agentRun.start(taskId, { agentName: 'Main Agent', kind: 'main' })
     if (!result.ok) {
       throw new Error(result.error.message)
@@ -1098,28 +1267,28 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     await get().reloadTask(taskId)
   },
   async pauseRun(runId: string) {
-    const clients = createStclawClients(rendererApi)
+    const clients = createAnybuddyClients(rendererApi)
     const result = await clients.agentRun.pause(runId)
     if (!result.ok) {
       throw new Error(result.error.message)
     }
   },
   async resumeRun(runId: string) {
-    const clients = createStclawClients(rendererApi)
+    const clients = createAnybuddyClients(rendererApi)
     const result = await clients.agentRun.resume(runId)
     if (!result.ok) {
       throw new Error(result.error.message)
     }
   },
   async cancelRun(runId: string) {
-    const clients = createStclawClients(rendererApi)
+    const clients = createAnybuddyClients(rendererApi)
     const result = await clients.agentRun.cancel(runId)
     if (!result.ok) {
       throw new Error(result.error.message)
     }
   },
   async approveTask(approvalId: string, decision: 'approved' | 'rejected' | 'edited', editedArgs?: Record<string, unknown>) {
-    const clients = createStclawClients(rendererApi)
+    const clients = createAnybuddyClients(rendererApi)
     const result = await clients.agentRun.approve(approvalId, decision, editedArgs)
     if (!result.ok) {
       throw new Error(result.error.message)
@@ -1138,7 +1307,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     await get().approveTask(interruptId, decision, editedArgs)
   },
   async updateSettings(patch: Partial<AppSettings>) {
-    const clients = createStclawClients(rendererApi)
+    const clients = createAnybuddyClients(rendererApi)
     const result = await clients.settings.update(patch)
     if (result.ok) {
       set({ settings: result.data })
@@ -1154,7 +1323,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ sidebarTimeRange: value })
   },
   async loadCustomModels() {
-    const clients = createStclawClients(rendererApi)
+    const clients = createAnybuddyClients(rendererApi)
     const result = await clients.config.readModels()
     if (result.ok) {
       try {
@@ -1166,21 +1335,21 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
   async loadExperts() {
-    const clients = createStclawClients(rendererApi)
+    const clients = createAnybuddyClients(rendererApi)
     const result = await clients.expert.list()
     if (result.ok) {
       set({ experts: result.data })
     }
   },
   async loadExpertTeams() {
-    const clients = createStclawClients(rendererApi)
+    const clients = createAnybuddyClients(rendererApi)
     const result = await clients.expertTeam.list()
     if (result.ok) {
       set({ expertTeams: result.data })
     }
   },
   async createExpert(input) {
-    const clients = createStclawClients(rendererApi)
+    const clients = createAnybuddyClients(rendererApi)
     const result = await clients.expert.create(input)
     if (result.ok) {
       set(state => ({ experts: [...state.experts.filter(expert => expert.id !== result.data.id), result.data] }))
@@ -1189,14 +1358,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     return undefined
   },
   async deleteExpert(expertId) {
-    const clients = createStclawClients(rendererApi)
+    const clients = createAnybuddyClients(rendererApi)
     const result = await clients.expert.delete(expertId)
     if (result.ok) {
       set(state => ({ experts: state.experts.filter(expert => expert.id !== expertId) }))
     }
   },
   async deleteTask(taskId) {
-    const clients = createStclawClients(rendererApi)
+    const clients = createAnybuddyClients(rendererApi)
     const result = await clients.task.delete(taskId)
     if (result.ok) {
       const workspacesResult = await clients.workspace.list()
@@ -1212,7 +1381,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
   async saveCustomModels(models) {
-    const clients = createStclawClients(rendererApi)
+    const clients = createAnybuddyClients(rendererApi)
     const sanitized = sanitizeModelConfigs(models)
     const content = JSON.stringify(sanitized, null, 2)
     const result = await clients.config.writeModels(content)
@@ -1221,14 +1390,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
   async loadMcpConfig() {
-    const clients = createStclawClients(rendererApi)
+    const clients = createAnybuddyClients(rendererApi)
     const result = await clients.config.readMcp()
     if (result.ok) {
       set({ mcpConfigRaw: result.data })
     }
   },
   async saveMcpConfig(content) {
-    const clients = createStclawClients(rendererApi)
+    const clients = createAnybuddyClients(rendererApi)
     const result = await clients.config.writeMcp(content)
     if (result.ok) {
       set({ mcpConfigRaw: content })
@@ -1251,16 +1420,15 @@ function awaitSummary(task: Task, workspaces: WorkspaceSummary[]): TaskSummary {
 }
 
 /**
- * STclaw 应用初始化 Hook
+ * Anybuddy 应用初始化 Hook
  */
-export function useStclawBootstrap() {
+export function useAnybuddyBootstrap() {
   const bootstrap = useAppStore(state => state.bootstrap)
   const initialized = useAppStore(state => state.initialized)
-  const clients = useStclawClients()
+  const clients = useAnybuddyClients()
   return { bootstrap, initialized, clients }
 }
 
 // 兼容性导出别名
-export const useCulclawBootstrap = useStclawBootstrap
-export const useAnybuddyBootstrap = useStclawBootstrap
+export const useCulclawBootstrap = useAnybuddyBootstrap
 

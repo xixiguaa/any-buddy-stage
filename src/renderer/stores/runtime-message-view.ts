@@ -170,7 +170,8 @@ export function summarizeRuntimeEvent(event: AgentEvent): Message | null {
       const role = typeof event.payload.role === 'string' ? event.payload.role : 'assistant';
       const rawContent = typeof event.payload.content === 'string' ? event.payload.content : '';
       const content = role === 'assistant' ? stripThinkingContent(rawContent) : rawContent;
-      if (!content.trim()) {
+      const thinking = typeof event.payload.thinking === 'string' ? event.payload.thinking : '';
+      if (!content.trim() && !thinking.trim()) {
         return null;
       }
       return {
@@ -235,13 +236,17 @@ export function summarizeRuntimeEvent(event: AgentEvent): Message | null {
         createdAt,
       };
     }
-    case 'approval_requested':
+    case 'approval_requested': {
+      const originalArgs = event.payload.originalArgs as Record<string, unknown> | undefined
+      const isUserClarification = originalArgs?.approvalType === 'user_clarification'
       return {
         id: `event-${event.id}`,
         taskId: event.taskId,
         runId: event.runId,
         role: 'system',
-        content: `等待恢复: ${String(event.payload.reason ?? '敏感操作需要确认参数')}`,
+        content: isUserClarification
+          ? `等待用户补充信息: ${String(event.payload.reason ?? '请在弹窗中选择或填写补充细节')}`
+          : `等待恢复: ${String(event.payload.reason ?? '敏感操作需要确认参数')}`,
         metadata: {
           synthetic: true,
           sourceEventId: event.id,
@@ -250,6 +255,7 @@ export function summarizeRuntimeEvent(event: AgentEvent): Message | null {
         },
         createdAt,
       };
+    }
     case 'subagent_started': {
       const subagentName = String(event.payload.subagentName ?? event.payload.expertId ?? '子 Agent');
       const reason = String(event.payload.reason ?? '已启动协作子任务');
@@ -360,34 +366,42 @@ export function buildRuntimeEventCard(event: AgentEvent): RuntimeEventCard {
         createdAt: event.createdAt,
         eventType: event.type,
       };
-    case 'approval_requested':
+    case 'approval_requested': {
+      const originalArgs = event.payload.originalArgs as Record<string, unknown> | undefined;
+      const isUserClarification = originalArgs?.approvalType === 'user_clarification';
       return {
         id: event.id,
         taskId: event.taskId,
         runId: event.runId,
         toolName: readToolName(event.payload),
-        title: '等待恢复',
-        description: String(event.payload.reason ?? '敏感操作需要确认参数'),
+        title: isUserClarification ? '等待用户补充信息' : '等待恢复',
+        description: String(event.payload.reason ?? (isUserClarification ? '请填写补充信息' : '敏感操作需要确认参数')),
         tone: 'warning',
         detail: stringifyPayload(event.payload.originalArgs),
         status: 'waiting_approval',
         createdAt: event.createdAt,
         eventType: event.type,
       };
-    case 'interrupt_resolved':
+    }
+    case 'interrupt_resolved': {
+      const isUserClarification = event.payload.approvalType === 'user_clarification';
+      const decision = String(event.payload.decision ?? 'resolved');
       return {
         id: event.id,
         taskId: event.taskId,
         runId: event.runId,
         toolName: readToolName(event.payload),
-        title: '中断已恢复',
-        description: `恢复结果: ${String(event.payload.decision ?? 'resolved')}`,
-        tone: String(event.payload.decision) === 'rejected' ? 'error' : 'success',
+        title: isUserClarification ? '已提交补充信息' : '中断已恢复',
+        description: isUserClarification
+          ? (decision === 'rejected' ? '已跳过补充，继续回答' : '用户已确认补充信息')
+          : `恢复结果: ${decision}`,
+        tone: !isUserClarification && decision === 'rejected' ? 'error' : 'success',
         detail: stringifyPayload(event.payload.editedArgs),
-        status: String(event.payload.decision) === 'rejected' ? 'failed' : 'completed',
+        status: !isUserClarification && decision === 'rejected' ? 'failed' : 'completed',
         createdAt: event.createdAt,
         eventType: event.type,
       };
+    }
     case 'subagent_started':
       return {
         id: event.id,
@@ -518,8 +532,10 @@ export function buildRuntimeToolCards(events: AgentEvent[]): RuntimeEventCard[] 
       }
 
       if (event.type === 'approval_requested') {
-        existing.title = '等待恢复';
-        existing.description = String(event.payload.reason ?? '敏感操作需要确认参数');
+        const originalArgs = event.payload.originalArgs as Record<string, unknown> | undefined;
+        const isUserClarification = originalArgs?.approvalType === 'user_clarification';
+        existing.title = isUserClarification ? '等待用户补充信息' : '等待恢复';
+        existing.description = String(event.payload.reason ?? (isUserClarification ? '请填写补充信息' : '敏感操作需要确认参数'));
         existing.detail = stringifyPayload(event.payload.originalArgs);
         existing.tone = 'warning';
         existing.status = 'waiting_approval';
@@ -527,11 +543,15 @@ export function buildRuntimeToolCards(events: AgentEvent[]): RuntimeEventCard[] 
       }
 
       if (event.type === 'interrupt_resolved') {
-        existing.title = '中断已恢复';
-        existing.description = `恢复结果: ${String(event.payload.decision ?? 'resolved')}`;
+        const isUserClarification = event.payload.approvalType === 'user_clarification';
+        const decision = String(event.payload.decision ?? 'resolved');
+        existing.title = isUserClarification ? '已提交补充信息' : '中断已恢复';
+        existing.description = isUserClarification
+          ? (decision === 'rejected' ? '已跳过补充，继续回答' : '用户已确认补充信息')
+          : `恢复结果: ${decision}`;
         existing.detail = stringifyPayload(event.payload.editedArgs);
-        existing.tone = String(event.payload.decision) === 'rejected' ? 'error' : 'success';
-        existing.status = String(event.payload.decision) === 'rejected' ? 'failed' : 'completed';
+        existing.tone = !isUserClarification && decision === 'rejected' ? 'error' : 'success';
+        existing.status = !isUserClarification && decision === 'rejected' ? 'failed' : 'completed';
       }
     }
   }

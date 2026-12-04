@@ -386,11 +386,78 @@ export interface WorkspaceArtifact {
   workspaceName?: string
 }
 
+/** 工作区目录内的文件条目，供对话框 @ 文件引用选择使用 */
+export interface WorkspaceFileItem {
+  /** 相对工作区根目录的路径（统一使用 / 分隔） */
+  relativePath: string
+  /** 磁盘绝对路径 */
+  absolutePath: string
+  /** 文件名 */
+  name: string
+  /** 小写扩展名（不含点） */
+  extension: string
+  /** 文件字节大小 */
+  size: number
+  /** 最后修改时间（ISO 字符串） */
+  updatedAt: string
+}
+
 /** 本地已扫描识别的技能项描述 */
 export interface LocalSkillItem {
   /** 技能唯一目录名与标识 */
   name: string
   /** 技能功能描述（解析自对应 SKILL.md） */
   description: string
+}
+
+/** 反问补充弹窗中的单个选项描述 */
+export interface ClarificationOption {
+  /** 可选标识（未指定时由前端按 A/B/C 顺序映射） */
+  id?: string
+  /** 选项展示文案 */
+  label: string
+  /** 选项补充说明 */
+  description?: string
+}
+
+/** 反问补充弹窗中的单个问题结构 */
+export interface ClarificationQuestion {
+  /** 问题唯一标识 */
+  id: string
+  /** 问题正文 */
+  question: string
+  /** 是否支持多选，默认为 false（单选） */
+  multiSelect?: boolean
+  /** 是否自动附加最后一个"其他（自定义填写）"选项，默认为 true */
+  allowCustom?: boolean
+  /** 自定义输入框占位提示 */
+  customPlaceholder?: string
+  /** 预设选项列表（一般提供 2~3 个常见选项 A/B/C） */
+  options: ClarificationOption[]
+}
+
+/** 用户针对单道反问问题的回答结果 */
+export interface ClarificationAnswer {
+  /** 对应的问题 ID */
+  questionId: string
+  /** 对应的问题正文 */
+  question: string
+  /** 用户勾选的预设选项文案列表 */
+  selectedOptions: string[]
+  /** 用户在"其他（自定义填写）"中填写的内容 */
+  customText?: string
+}
+
+/** 存入 HumanApproval.originalArgs 的反问澄清载荷 */
+export interface UserClarificationPayload {
+  /** 区分方案确认 / 敏感审批 / 反问补充的固定类型标识 */
+  approvalType: 'user_clarification'
+  /** 弹窗主标题 */
+  title?: string
+  /** 弹窗补充说明 */
+  description?: string
+  /** 待用户确认的问题列表 */
+  questions: ClarificationQuestion[]
+  [key: string]: unknown
 }
 

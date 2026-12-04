@@ -7,16 +7,58 @@ import {
 } from '../docker-sandbox-backend.js';
 
 /**
+ * 将正文中的 <think>...</think> 思维链与可见回复文本拆分出来。
+ * 兼容流式分块中尚未闭合的 <think> 标签，供前端实时展开展示思考过程。
+ */
+export function splitThinkingAndContent(raw: string): {
+  thinking: string;
+  content: string;
+  isThinkingOpen: boolean;
+} {
+  if (!raw) {
+    return { thinking: '', content: '', isThinkingOpen: false };
+  }
+
+  const thinkingParts: string[] = [];
+  let visibleRaw = raw.replace(/<think\b[^>]*>([\s\S]*?)<\/think\s*>/gi, (_full, inner: string) => {
+    const trimmed = inner.trim();
+    if (trimmed) {
+      thinkingParts.push(trimmed);
+    }
+    return '';
+  });
+
+  // 检查末尾是否存在尚未闭合的 <think> 标签（流式输出思考阶段）
+  let isThinkingOpen = false;
+  visibleRaw = visibleRaw.replace(/<think\b[^>]*>([\s\S]*)$/gi, (_full, inner: string) => {
+    isThinkingOpen = true;
+    const trimmed = inner.trim();
+    if (trimmed) {
+      thinkingParts.push(trimmed);
+    }
+    return '';
+  });
+
+  // 兼容只有不完整起始标签的情况
+  if (/<think\b[^>]*$/i.test(visibleRaw)) {
+    isThinkingOpen = true;
+    visibleRaw = visibleRaw.replace(/<think\b[^>]*$/gi, '');
+  }
+
+  // 流式分块可能将 <think> 标签切开，暂时隐藏标签前缀，等下一块到达后再统一处理。
+  const cleanedContent = visibleRaw.replace(/<(?:t(?:h(?:i(?:n(?:k)?)?)?)?)?$/i, '').trim();
+  return {
+    thinking: thinkingParts.join('\n\n').trim(),
+    content: cleanedContent,
+    isThinkingOpen,
+  };
+}
+
+/**
  * 移除推理模型（如 DeepSeek-R1、Qwen-Reasoning 等）意外写入正文的 <think> 块，避免思维链进入消息流与持久化记录。
  */
 export function stripThinkingContent(content: string): string {
-  const withoutThinkBlocks = content
-    .replace(/<think\b[^>]*>[\s\S]*?<\/think\s*>/gi, '')
-    .replace(/<think\b[^>]*>[\s\S]*$/gi, '')
-    .replace(/<think\b[^>]*$/gi, '');
-
-  // 流式分块可能将 <think> 标签切开，暂时隐藏标签前缀，等下一块到达后再统一处理。
-  return withoutThinkBlocks.replace(/<(?:t(?:h(?:i(?:n(?:k)?)?)?)?)?$/i, '').trim();
+  return splitThinkingAndContent(content).content;
 }
 
 /** 将用户可见文本中的 Docker 路径与相对产物路径（如 deliverables/xxx）映射为真实本地工作区绝对路径。 */

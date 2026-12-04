@@ -1,4 +1,11 @@
-import type { AgentRun, CreateAgentRunInput, ExpertPreset, ExpertTeamPreset } from '../../shared/types.js';
+import type {
+  AgentRun,
+  ClarificationAnswer,
+  CreateAgentRunInput,
+  ExpertPreset,
+  ExpertTeamPreset,
+  UserClarificationPayload,
+} from '../../shared/types.js';
 import { BASE_AGENT_SYSTEM_PROMPT, MODE_POLICY_PROMPTS } from '../../shared/prompts/index.js';
 import type { AppService } from './app-service.js';
 import type { AgentExecutor } from './agent-executor.js';
@@ -9,6 +16,7 @@ import type {
   RuntimeContext,
   ToolDefinition,
   ToolExecutionContext,
+  UserClarificationResult,
 } from './agent-runtime-types.js';
 
 /**
@@ -41,6 +49,23 @@ export class AgentRuntimeService {
   private readonly abortControllersByRunId = new Map<string, AbortController>();
   /** 当前运行关联的工作区，用于工作区删除时取消对应任务。 */
   private readonly workspaceIdsByRunId = new Map<string, string[]>();
+  /** 等待用户补充信息的挂起解析器映射（key 为 approvalId）。 */
+  private readonly clarificationWaiters = new Map<
+    string,
+    {
+      runId: string;
+      resolve: (result: UserClarificationResult) => void;
+      reject: (error: Error) => void;
+    }
+  >();
+  /** 正在等待人工输入的 Run 暂停/恢复无活动超时控制。 */
+  private readonly inactivityControlsByRunId = new Map<
+    string,
+    {
+      pause: () => void;
+      resume: () => void;
+    }
+  >();
 
   constructor(
     private readonly appService: AppService,
@@ -138,8 +163,22 @@ export class AgentRuntimeService {
    * @param editedArgs 修改后的工具调用参数（若有）
    */
   async approve(approvalId: string, decision: 'approved' | 'rejected' | 'edited', editedArgs?: Record<string, unknown>) {
-    // 命令不再逐步审批；此处仅持久化其他既有审批类型（例如计划确认）。
-    return this.appService.approveRequest(approvalId, decision, editedArgs);
+    // 1. 先在持久层更新审批状态并同步任务/运行状态
+    const resolvedApproval = await this.appService.approveRequest(approvalId, decision, editedArgs);
+    // 2. 若该审批对应反问澄清挂起点，立即唤醒阻塞中的工具调用继续执行
+    const waiter = this.clarificationWaiters.get(approvalId);
+    if (waiter) {
+      this.clarificationWaiters.delete(approvalId);
+      const answers = Array.isArray(editedArgs?.answers)
+        ? (editedArgs.answers as ClarificationAnswer[])
+        : undefined;
+      waiter.resolve({
+        decision,
+        answers,
+        skipped: decision === 'rejected',
+      });
+    }
+    return resolvedApproval;
   }
 
   /** 在后台执行 Run，并在运行结束后释放取消控制器。 */
@@ -148,17 +187,33 @@ export class AgentRuntimeService {
     this.workspaceIdsByRunId.set(context.run.id, [...context.run.workspaceIds]);
     const inactivityError = new Error('Agent 连续 10 分钟未返回模型或工具进度，已自动结束。请检查技能配置、网络连接或模型服务后重试。');
     let timedOut = false;
+    let pausedForUserInput = false;
     let inactivityTimer: ReturnType<typeof setTimeout> | undefined;
     const refreshInactivityTimer = () => {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || pausedForUserInput) return;
       if (inactivityTimer) clearTimeout(inactivityTimer);
       inactivityTimer = setTimeout(() => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || pausedForUserInput) return;
         timedOut = true;
         controller.abort(inactivityError);
         void this.appService.failRuntimeRun(context.run.id, inactivityError);
       }, AGENT_INACTIVITY_TIMEOUT_MS);
     };
+    const pauseInactivityTimer = () => {
+      pausedForUserInput = true;
+      if (inactivityTimer) {
+        clearTimeout(inactivityTimer);
+        inactivityTimer = undefined;
+      }
+    };
+    const resumeInactivityTimer = () => {
+      pausedForUserInput = false;
+      refreshInactivityTimer();
+    };
+    this.inactivityControlsByRunId.set(context.run.id, {
+      pause: pauseInactivityTimer,
+      resume: resumeInactivityTimer,
+    });
 
     refreshInactivityTimer();
     void this.executeRuntime(context, controller.signal, refreshInactivityTimer)
@@ -170,6 +225,7 @@ export class AgentRuntimeService {
       })
       .finally(() => {
         if (inactivityTimer) clearTimeout(inactivityTimer);
+        this.inactivityControlsByRunId.delete(context.run.id);
         this.clearAbortController(context.run.id, controller);
         this.workspaceIdsByRunId.delete(context.run.id);
       });
@@ -223,7 +279,7 @@ export class AgentRuntimeService {
       activeExpert,
       activeExpertTeam,
       tools,
-      toolExecutionContext: this.createToolExecutionContext(context),
+      toolExecutionContext: this.createToolExecutionContext(context, signal, onActivity),
       assistantMetadata: this.buildAssistantMetadata(context, activeExpert, activeExpertTeam),
     });
 
@@ -279,10 +335,59 @@ export class AgentRuntimeService {
   }
 
   /**
-   * 创建传递给工具执行函数的上下文对象。
+   * 创建传递给工具执行函数的上下文对象（包含信号监听与用户澄清反问挂起能力）。
    */
-  private createToolExecutionContext(context: RuntimeContext): ToolExecutionContext {
-    return { ...context };
+  private createToolExecutionContext(
+    context: RuntimeContext,
+    signal: AbortSignal,
+    onActivity: () => void,
+  ): ToolExecutionContext {
+    return {
+      ...context,
+      signal,
+      requestUserClarification: async (payload: UserClarificationPayload): Promise<UserClarificationResult> => {
+        if (signal.aborted) {
+          throw new Error('任务已取消，终止等待补充信息。');
+        }
+
+        const reason = payload.title?.trim() || '需要补充信息以继续回答';
+        const approval = await this.appService.requestRuntimeApproval(context.run.id, reason, payload);
+
+        // 等待用户输入期间暂停无活动超时计时器，避免用户阅读或填写问题时误触发超时
+        const inactivityControl = this.inactivityControlsByRunId.get(context.run.id);
+        inactivityControl?.pause();
+
+        try {
+          return await new Promise<UserClarificationResult>((resolve, reject) => {
+            const onAbort = () => {
+              this.clarificationWaiters.delete(approval.id);
+              reject(new Error('任务已停止，已取消补充信息等待。'));
+            };
+
+            if (signal.aborted) {
+              onAbort();
+              return;
+            }
+
+            this.clarificationWaiters.set(approval.id, {
+              runId: context.run.id,
+              resolve: (result) => {
+                signal.removeEventListener('abort', onAbort);
+                resolve(result);
+              },
+              reject: (error) => {
+                signal.removeEventListener('abort', onAbort);
+                reject(error);
+              },
+            });
+            signal.addEventListener('abort', onAbort, { once: true });
+          });
+        } finally {
+          inactivityControl?.resume();
+          onActivity();
+        }
+      },
+    };
   }
 
   /**

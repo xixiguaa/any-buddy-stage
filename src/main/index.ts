@@ -6,6 +6,7 @@ import { AppService } from './services/app-service.js'
 import { DockerSandboxBackend } from './services/docker-sandbox-backend.js'
 import { registerIpcHandlers } from './ipc/register-ipc-handlers.js'
 import { installGlobalErrorHandlers, logProcessError } from './runtime/error-logger.js'
+import { installMainLogger } from './runtime/logger.js'
 import { createMainWindow } from './window/create-main-window.js'
 
 const bus = new AppEventBus()
@@ -13,6 +14,7 @@ let mainWindow: BrowserWindow | null = null
 let sandboxCleanupComplete = false
 let sandboxCleanupPromise: Promise<void> | undefined
 
+installMainLogger()
 installGlobalErrorHandlers()
 
 /** 退出前只执行一次容器清理，确保固定容器停止后才允许主进程退出。 */

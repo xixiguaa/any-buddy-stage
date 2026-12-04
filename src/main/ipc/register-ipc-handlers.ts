@@ -5,7 +5,7 @@ import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { IPC_CHANNELS } from '../../shared/ipc.js'
-import type { IpcResult, WorkspaceArtifact, LocalSkillItem } from '../../shared/types.js'
+import type { IpcResult, WorkspaceArtifact, WorkspaceFileItem, LocalSkillItem } from '../../shared/types.js'
 import { CONFIG_DIR_NAME } from '../../shared/constants.js'
 import { toIpcError } from './serialize-error.js'
 import type { AppService } from '../services/app-service.js'
@@ -100,6 +100,82 @@ async function listLocalSkills(): Promise<LocalSkillItem[]> {
   }
 
   return Array.from(skillMap.values()).sort((left, right) => left.name.localeCompare(right.name))
+}
+
+/** 扫描工作区文件时忽略的目录名称 */
+const IGNORED_WORKSPACE_DIRS = new Set([
+  'node_modules',
+  'dist',
+  'build',
+  'out',
+  'coverage',
+  '__pycache__',
+  'venv',
+  '.venv',
+  '.git',
+  '.vite',
+  '.tmp-tests',
+  '.anybuddy-inputs',
+  '.system-skill-cache',
+  'large_tool_results',
+])
+
+/**
+ * 递归列出指定工作区目录下的普通文件，供输入框 @ 文件引用使用
+ */
+async function listWorkspaceFiles(rootDir: string): Promise<WorkspaceFileItem[]> {
+  const MAX_DEPTH = 4
+  const MAX_FILES = 300
+  const results: WorkspaceFileItem[] = []
+
+  async function walk(currentDir: string, depth: number) {
+    if (depth > MAX_DEPTH || results.length >= MAX_FILES) {
+      return
+    }
+
+    let entries
+    try {
+      entries = await fs.readdir(currentDir, { withFileTypes: true })
+    } catch {
+      return
+    }
+
+    for (const entry of entries) {
+      if (results.length >= MAX_FILES) {
+        break
+      }
+
+      // 跳过隐藏目录/文件与常见构建、依赖缓存目录
+      if (entry.name.startsWith('.') || IGNORED_WORKSPACE_DIRS.has(entry.name)) {
+        continue
+      }
+
+      const fullPath = path.join(currentDir, entry.name)
+      if (entry.isDirectory()) {
+        await walk(fullPath, depth + 1)
+      } else if (entry.isFile()) {
+        try {
+          const stat = await fs.stat(fullPath)
+          const relativePath = path.relative(rootDir, fullPath).replace(/\\/g, '/')
+          const extension = path.extname(entry.name).toLowerCase().replace(/^\./, '')
+          results.push({
+            relativePath,
+            absolutePath: fullPath,
+            name: entry.name,
+            extension,
+            size: stat.size,
+            updatedAt: stat.mtime.toISOString(),
+          })
+        } catch {
+          // 忽略读取 stat 失败的文件
+        }
+      }
+    }
+  }
+
+  await walk(rootDir, 0)
+  // 按最后修改时间倒序排列，最新文件靠前展示
+  return results.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
 }
 
 export function registerIpcHandlers(appService: AppService) {
@@ -357,6 +433,19 @@ export function registerIpcHandlers(appService: AppService) {
     }
   })
 
+  /* 列出指定工作区目录下的文件列表（供 @ 文件引用弹出框使用） */
+  ipcMain.handle(IPC_CHANNELS.workspacesListFiles, async (_event, workspaceId: string) => {
+    try {
+      const workspace = appService.listWorkspaces().find(item => item.id === workspaceId)
+      if (!workspace || !workspace.path) {
+        return ok([])
+      }
+      return ok(await listWorkspaceFiles(workspace.path))
+    } catch (error) {
+      return fail(error)
+    }
+  })
+
   ipcMain.handle(IPC_CHANNELS.workspacesReadFile, async (_event, absolutePath: string, encoding: 'utf8' | 'base64' = 'utf8') => {
     try {
       const content = await fs.readFile(absolutePath, { encoding: encoding === 'base64' ? 'base64' : 'utf8' })
@@ -540,7 +629,7 @@ export function registerIpcHandlers(appService: AppService) {
     }
   })
 
-  /* 列出本地配置与全局 ~/.stclaw/skills 下的可用技能名称 */
+  /* 列出本地配置与全局 ~/.anybuddy/skills 下的可用技能名称 */
   ipcMain.handle(IPC_CHANNELS.configListSkills, async () => {
     try {
       return ok(await listLocalSkills())
@@ -549,7 +638,7 @@ export function registerIpcHandlers(appService: AppService) {
     }
   })
 
-  /* 导入技能压缩包或目录至 ~/.stclaw/skills */
+  /* 导入技能压缩包或目录至 ~/.anybuddy/skills */
   ipcMain.handle(IPC_CHANNELS.configImportSkill, async (_event, input?: { filePath?: string; autoInstall?: boolean }) => {
     try {
       let targetPath = input?.filePath
@@ -566,7 +655,7 @@ export function registerIpcHandlers(appService: AppService) {
       }
 
       const stat = await fs.stat(targetPath)
-      const tempDir = path.join(os.tmpdir(), `stclaw-skill-import-${Date.now()}`)
+      const tempDir = path.join(os.tmpdir(), `anybuddy-skill-import-${Date.now()}`)
       const sourceFolder = tempDir
 
       try {

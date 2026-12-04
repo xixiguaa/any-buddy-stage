@@ -1,6 +1,22 @@
+import type { HumanApproval, UserClarificationPayload } from '../../../shared/types.js'
+
 /** 校验浮层恢复点是否属于方案确认。 */
 export function isPlanApproval(approval: { originalArgs?: Record<string, unknown> }) {
   return approval.originalArgs?.approvalType === 'plan_confirmation'
+}
+
+/** 校验浮层恢复点是否属于模糊问题反问补充。 */
+export function isUserClarificationApproval(approval: { originalArgs?: Record<string, unknown> }) {
+  return approval.originalArgs?.approvalType === 'user_clarification'
+}
+
+/** 提取用户反问补充弹窗的数据载荷。 */
+export function getUserClarificationPayload(approval?: Pick<HumanApproval, 'originalArgs'> | null): UserClarificationPayload | null {
+  const args = approval?.originalArgs
+  if (!args || args.approvalType !== 'user_clarification' || !Array.isArray(args.questions)) {
+    return null
+  }
+  return args as UserClarificationPayload
 }
 
 /** 提取方案确认中的文案。 */

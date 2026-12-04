@@ -16,6 +16,12 @@ import {
   CheckCircle2,
   Check,
   Copy,
+  Sparkles,
+  ListTodo,
+  Brain,
+  Users,
+  ChevronDown,
+  HelpCircle,
 } from 'lucide-react'
 import { Image as AntdImage } from 'antd'
 import type { Message, MessageAttachment } from '../../../shared/types.js'
@@ -24,6 +30,8 @@ import { getStreamingEntriesForTask, sortTimelineMessages } from '../../stores/t
 import { useTaskDetail } from './TaskDetailContext.js'
 import { renderMarkdown } from '../../utils/markdown.js'
 import FileAttachmentBlock, { isImageAttachment } from '../../components/FileAttachmentBlock.js'
+import MentionMessageContent from '../../components/MentionMessageContent.js'
+import UserClarificationCard from './UserClarificationCard.js'
 
 /**
  * 提取文件扩展名 Badge 样式
@@ -62,6 +70,29 @@ function getBasename(filePath: string) {
 }
 
 /**
+ * 识别路径是否属于技能目录文件（用于历史记录兜底显示“正在/已读取 xx 技能中的 xx”）
+ */
+function parseSkillFileFromPath(filePath: string): { skillId: string; fileName: string } | null {
+  if (!filePath) return null
+  const normalizedPath = filePath.replace(/\\/g, '/').replace(/\/+$/, '')
+  const skillDirMatch = /(?:^|\/)(?:\.system-skill-cache|skills)\/([^/]+)\/(.+)$/i.exec(normalizedPath)
+  if (skillDirMatch) {
+    return {
+      skillId: skillDirMatch[1],
+      fileName: getBasename(skillDirMatch[2]) || skillDirMatch[2],
+    }
+  }
+  const skillMdMatch = /(?:^|\/)([^/]+)\/(SKILL\.md)$/i.exec(normalizedPath)
+  if (skillMdMatch) {
+    return {
+      skillId: skillMdMatch[1],
+      fileName: skillMdMatch[2],
+    }
+  }
+  return null
+}
+
+/**
  * 计算代码改动行数 (+X -Y)
  */
 function extractLineDiff(args?: Record<string, unknown>) {
@@ -94,19 +125,55 @@ function extractLineDiff(args?: Record<string, unknown>) {
 }
 
 /**
- * 根据工具名称获取简洁操作动词
+ * 根据工具名称获取简洁中文操作动词（兼容无 display_title 的历史消息）
  */
-function getActionVerb(toolName: string) {
+function getActionVerb(toolName: string, isResult = false) {
   const name = toolName.toLowerCase()
-  if (name.includes('command') || name.includes('bash') || name.includes('exec')) return 'Ran'
-  if (name.includes('replace') || name.includes('edit')) return 'Edited'
-  if (name.includes('write') || name.includes('create')) return 'Created'
-  if (name.includes('view') || name.includes('read')) return 'Viewed'
-  if (name.includes('grep') || name.includes('search') || name.includes('find')) return 'Searched'
-  if (name.includes('dir') || name.includes('list')) return 'Explored'
-  if (name.includes('web') || name.includes('url')) return 'Fetched'
-  if (name.includes('image')) return 'Generated'
-  return 'Executed'
+  if (name.includes('command') || name.includes('bash') || name.includes('exec')) return isResult ? '已执行命令' : '正在执行命令'
+  if (name.includes('replace') || name.includes('edit')) return isResult ? '已编辑文件' : '正在编辑文件'
+  if (name.includes('write') || name.includes('create')) return isResult ? '已写入文件' : '正在写入文件'
+  if (name.includes('view') || name.includes('read')) return isResult ? '已读取文件' : '正在读取文件'
+  if (name.includes('grep') || name.includes('glob') || name.includes('search') || name.includes('find')) return isResult ? '已完成检索' : '正在检索'
+  if (name.includes('dir') || name.includes('list') || name === 'ls') return isResult ? '已查看目录' : '正在查看目录'
+  if (name.includes('web') || name.includes('url')) return isResult ? '已读取网页' : '正在读取网页'
+  if (name.includes('todo')) return isResult ? '已更新任务清单' : '正在更新任务清单'
+  if (name === 'ask_user_question') return isResult ? '已获取用户补充信息' : '正在等待用户补充信息'
+  if (name.includes('image')) return isResult ? '已生成图片' : '正在生成图片'
+  return isResult ? '已调用工具' : '正在调用工具'
+}
+
+/**
+ * 优先根据后端下发的语义化 icon 类型映射图标与配色；历史消息自动回退到按工具名推断
+ */
+function getToolMetaByIcon(iconType: string | undefined, toolName: string) {
+  switch (iconType) {
+    case 'skill':
+      return { icon: Sparkles, color: '#6366f1', bg: '#eef2ff', border: '#c7d2fe', label: '技能读取' }
+    case 'file_read':
+      return { icon: Eye, color: '#0284c7', bg: '#f0f9ff', border: '#bae6fd', label: '读取文件' }
+    case 'file_write':
+      return { icon: FilePlus, color: '#059669', bg: '#ecfdf5', border: '#a7f3d0', label: '写入文件' }
+    case 'file_edit':
+      return { icon: FileEdit, color: '#d97706', bg: '#fffbe6', border: '#fde68a', label: '编辑文件' }
+    case 'folder':
+      return { icon: Folder, color: '#475569', bg: '#f8fafc', border: '#e2e8f0', label: '查看目录' }
+    case 'search':
+      return { icon: Search, color: '#7c3aed', bg: '#f5f3ff', border: '#ddd6fe', label: '搜索查找' }
+    case 'terminal':
+      return { icon: Terminal, color: '#2563eb', bg: '#eff6ff', border: '#bfdbfe', label: '执行命令' }
+    case 'todo':
+      return { icon: ListTodo, color: '#0d9488', bg: '#f0fdfa', border: '#99f6e4', label: '任务清单' }
+    case 'globe':
+      return { icon: Globe, color: '#0891b2', bg: '#ecfeff', border: '#a5f3fc', label: '网页读取' }
+    case 'subagent':
+      return { icon: Users, color: '#4f46e5', bg: '#eef2ff', border: '#c7d2fe', label: '专家协作' }
+    case 'question':
+      return { icon: HelpCircle, color: '#565AFD', bg: '#eef2ff', border: '#c7d2fe', label: '补充信息' }
+    case 'tool':
+      return { icon: Wrench, color: '#64748b', bg: '#f8fafc', border: '#e2e8f0', label: '系统工具' }
+    default:
+      return getToolMeta(toolName)
+  }
 }
 
 /**
@@ -219,9 +286,10 @@ function CollapsibleToolMessage({ message }: { message: Message }) {
   const toolName = String(payload?.toolName ?? 'unknown')
   const subagentName = typeof message.metadata?.subagentName === 'string' ? message.metadata.subagentName : undefined
 
-  const meta = getToolMeta(toolName)
-  const ToolIcon = meta.icon
-  const actionVerb = getActionVerb(toolName)
+  const backendIcon = typeof payload?.icon === 'string' ? payload.icon : undefined
+  const backendDisplayTitle = typeof payload?.display_title === 'string' && payload.display_title.trim()
+    ? payload.display_title.trim()
+    : undefined
 
   let rawContext = ''
   let argsText = ''
@@ -234,7 +302,18 @@ function CollapsibleToolMessage({ message }: { message: Message }) {
       argsText = typeof payload.arguments === 'string' ? payload.arguments : JSON.stringify(payload.arguments, null, 2)
       diff = extractLineDiff(args)
 
-      const pathVal = args.TargetFile ?? args.path ?? args.filePath ?? args.file_path ?? args.filename ?? args.DirectoryPath ?? args.SearchPath
+      const pathVal =
+        args.TargetFile ??
+        args.path ??
+        args.filePath ??
+        args.file_path ??
+        args.file ??
+        args.filepath ??
+        args.AbsolutePath ??
+        args.absolute_path ??
+        args.filename ??
+        args.DirectoryPath ??
+        args.SearchPath
       if (typeof pathVal === 'string' && pathVal) {
         rawContext = pathVal
       } else if (typeof args.CommandLine === 'string' && args.CommandLine) {
@@ -257,6 +336,22 @@ function CollapsibleToolMessage({ message }: { message: Message }) {
           : JSON.stringify(payload.result, null, 2)
     }
   }
+
+  const isReadTool = toolName.toLowerCase().includes('read') || toolName.toLowerCase().includes('view')
+  const fallbackSkillMatch = !backendDisplayTitle && isReadTool && rawContext
+    ? parseSkillFileFromPath(rawContext)
+    : null
+  const resolvedDisplayTitle = backendDisplayTitle ?? (
+    fallbackSkillMatch
+      ? (isResult
+          ? `已读取 ${fallbackSkillMatch.skillId} 技能中的 ${fallbackSkillMatch.fileName}`
+          : `正在读取 ${fallbackSkillMatch.skillId} 技能中的 ${fallbackSkillMatch.fileName}`)
+      : undefined
+  )
+
+  const meta = getToolMetaByIcon(backendIcon ?? (fallbackSkillMatch ? 'skill' : undefined), toolName)
+  const ToolIcon = meta.icon
+  const actionVerb = getActionVerb(toolName, isResult)
 
   // 默认 Tab 逻辑：如果为结果事件则优先展示结果
   useEffect(() => {
@@ -304,33 +399,55 @@ function CollapsibleToolMessage({ message }: { message: Message }) {
           e.currentTarget.style.background = 'transparent'
         }}
       >
-        {/* 左侧：动作名称 + 语言 Badge + 目标文件名/命令 + 差异改动 (+X -Y) */}
+        {/* 左侧：优先使用后端下发的中文 display_title，兼容历史无该字段的记录 */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, flex: 1, overflow: 'hidden' }}>
           <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: meta.color, flexShrink: 0 }}>
             <ToolIcon size={14} />
           </div>
 
-          <span style={{ fontSize: '13px', fontWeight: 500, color: '#64748b', flexShrink: 0 }}>
-            {actionVerb}
-          </span>
+          {resolvedDisplayTitle ? (
+            <>
+              {fileBadge}
+              <span
+                style={{
+                  fontSize: '13px',
+                  fontWeight: 500,
+                  color: '#334155',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                  maxWidth: '480px',
+                }}
+                title={rawContext || resolvedDisplayTitle}
+              >
+                {resolvedDisplayTitle}
+              </span>
+            </>
+          ) : (
+            <>
+              <span style={{ fontSize: '13px', fontWeight: 500, color: '#64748b', flexShrink: 0 }}>
+                {actionVerb}
+              </span>
 
-          {fileBadge}
+              {fileBadge}
 
-          <span
-            style={{
-              fontSize: '13px',
-              fontWeight: 600,
-              fontFamily: `Consolas, 'Fira Code', monospace`,
-              color: '#0f172a',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-              maxWidth: '360px',
-            }}
-            title={rawContext}
-          >
-            {displayTargetName || toolName}
-          </span>
+              <span
+                style={{
+                  fontSize: '13px',
+                  fontWeight: 600,
+                  fontFamily: `Consolas, 'Fira Code', monospace`,
+                  color: '#0f172a',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                  maxWidth: '360px',
+                }}
+                title={rawContext}
+              >
+                {displayTargetName || toolName}
+              </span>
+            </>
+          )}
 
           {diff && (
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', fontSize: '12px', fontFamily: `Consolas, 'Fira Code', monospace`, flexShrink: 0 }}>
@@ -481,16 +598,114 @@ function CollapsibleToolMessage({ message }: { message: Message }) {
 }
 
 /**
+ * 模型思考内容折叠展示组件
+ * 规则：当前最新一条正在进行思考流时自动展开；思考流推送完毕（开始正文/调工具/任务结束）自动折叠；支持随时手动展开查看
+ */
+function ThinkingBlock({
+  thinking,
+  status,
+  isLatestItem,
+}: {
+  thinking: string
+  status: 'thinking' | 'done'
+  isLatestItem: boolean
+}) {
+  const isLiveThinking = status === 'thinking' && isLatestItem
+  const [expanded, setExpanded] = useState(isLiveThinking)
+  const manualToggleRef = useRef(false)
+  const prevLiveThinkingRef = useRef(isLiveThinking)
+
+  useEffect(() => {
+    if (isLiveThinking) {
+      if (!manualToggleRef.current) {
+        setExpanded(true)
+      }
+    } else if (prevLiveThinkingRef.current) {
+      manualToggleRef.current = false
+      setExpanded(false)
+    }
+    prevLiveThinkingRef.current = isLiveThinking
+  }, [isLiveThinking])
+
+  const handleToggle = () => {
+    manualToggleRef.current = true
+    setExpanded(prev => !prev)
+  }
+
+  return (
+    <div
+      style={{
+        maxWidth: '85%',
+        marginBottom: '6px',
+        borderRadius: '10px',
+        border: isLiveThinking ? '1px solid #c7d2fe' : '1px solid #e2e8f0',
+        background: isLiveThinking ? '#f5f7ff' : '#f8fafc',
+        overflow: 'hidden',
+      }}
+    >
+      <div
+        onClick={handleToggle}
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '8px',
+          padding: '7px 12px',
+          cursor: 'pointer',
+          userSelect: 'none',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+          <Brain size={14} style={{ color: '#565AFD', flexShrink: 0 }} />
+          <span style={{ fontSize: '12px', fontWeight: 600, color: isLiveThinking ? '#4f46e5' : '#475569' }}>
+            {isLiveThinking ? '正在深度思考...' : '已深度思考'}
+          </span>
+        </div>
+        <ChevronDown
+          size={14}
+          style={{
+            color: '#94a3b8',
+            transform: expanded ? 'rotate(180deg)' : 'rotate(0deg)',
+            transition: 'transform 0.18s ease',
+            flexShrink: 0,
+          }}
+        />
+      </div>
+      {expanded && (
+        <div
+          style={{
+            padding: '8px 12px 10px',
+            borderTop: '1px solid #e2e8f0',
+            background: '#ffffff',
+            maxHeight: '280px',
+            overflowY: 'auto',
+            fontSize: '12.5px',
+            lineHeight: '1.6',
+            color: '#64748b',
+            whiteSpace: 'pre-wrap',
+            wordBreak: 'break-word',
+          }}
+        >
+          {thinking}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/**
  * 单条消息渲染组件
  */
 const MessageItem = memo(function MessageItem({
   message,
   streamingContent,
   isLastInRun = false,
+  isLatestTimelineItem = false,
 }: {
   message: Message
   streamingContent?: string
   isLastInRun?: boolean
+  isLatestTimelineItem?: boolean
 }) {
   const { artifacts, openArtifactPreview, primaryWorkspace } = useTaskDetail()
   const isUser = message.role === 'user'
@@ -499,13 +714,18 @@ const MessageItem = memo(function MessageItem({
   const isTool = message.role === 'tool'
   const isStreamingAssistant = isAssistant && (Boolean(message.metadata?.streaming) || streamingContent !== undefined)
   const displayContent = streamingContent ?? message.content
+  const thinkingText = isAssistant && typeof message.metadata?.thinking === 'string'
+    ? message.metadata.thinking
+    : ''
+  const thinkingStatus: 'thinking' | 'done' = message.metadata?.thinkingStatus === 'thinking' ? 'thinking' : 'done'
+  const hasVisibleBody = displayContent.trim().length > 0
 
   const renderedMarkdown = useMemo(() => {
-    if (!isAssistant) {
+    if (!isAssistant || !hasVisibleBody) {
       return null
     }
     return renderMarkdown(displayContent)
-  }, [displayContent, isAssistant])
+  }, [displayContent, hasVisibleBody, isAssistant])
 
   if (isSystem) {
     const isError = message.metadata?.eventType === 'run_failed'
@@ -592,7 +812,7 @@ const MessageItem = memo(function MessageItem({
   }
 
   const subagentName = typeof message.metadata?.subagentName === 'string' ? message.metadata.subagentName : undefined
-  const expertName = String(message.metadata?.expertTeamName ?? message.metadata?.expertName ?? 'STclaw')
+  const expertName = String(message.metadata?.expertTeamName ?? message.metadata?.expertName ?? 'Anybuddy')
   const senderTitle = isUser
     ? '用户'
     : isAssistant
@@ -608,6 +828,14 @@ const MessageItem = memo(function MessageItem({
       <div style={{ fontSize: '11px', color: '#94a3b8', marginBottom: '4px', padding: '0 4px' }}>
         {senderTitle}
       </div>
+      {isAssistant && thinkingText.trim().length > 0 && (
+        <ThinkingBlock
+          thinking={thinkingText}
+          status={thinkingStatus}
+          isLatestItem={isLatestTimelineItem}
+        />
+      )}
+      {(!isAssistant || hasVisibleBody) && (
       <div
         style={{
           maxWidth: '85%',
@@ -651,7 +879,7 @@ const MessageItem = memo(function MessageItem({
                 </AntdImage.PreviewGroup>
               </div>
             )}
-            {displayContent && <div style={{ whiteSpace: 'pre-wrap' }}>{displayContent}</div>}
+            {displayContent && <MentionMessageContent content={displayContent} />}
           </div>
         ) : renderedMarkdown !== null ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>{renderedMarkdown}</div>
@@ -659,9 +887,10 @@ const MessageItem = memo(function MessageItem({
           <div style={{ whiteSpace: 'pre-wrap' }}>{displayContent}</div>
         )}
       </div>
+      )}
 
       {/* 消息气泡外部的无背景按钮：仅在每轮 Agent Run 的最后一条输出展示 */}
-      {isAssistant && isLastInRun && artifacts.length > 0 && (
+      {isAssistant && isLastInRun && hasVisibleBody && artifacts.length > 0 && (
         <div
           onClick={() => openArtifactPreview()}
           style={{
@@ -712,7 +941,9 @@ const UnifiedMessageTimeline = memo(function UnifiedMessageTimeline({
       state.agentRuns,
       taskId,
       state.streamingCreatedAtByMessageId,
-    ).map(entry => `${entry.id}:${entry.content.length}`).join(';')
+      state.streamingThinkingByMessageId,
+      state.streamingThinkingStatusByMessageId,
+    ).map(entry => `${entry.id}:${entry.content.length}:${entry.thinking?.length ?? 0}:${entry.thinkingStatus ?? ''}`).join(';')
   })
 
   const streamingEntries = useMemo(() => {
@@ -723,6 +954,8 @@ const UnifiedMessageTimeline = memo(function UnifiedMessageTimeline({
       state.agentRuns,
       taskId,
       state.streamingCreatedAtByMessageId,
+      state.streamingThinkingByMessageId,
+      state.streamingThinkingStatusByMessageId,
     )
   }, [streamingDataKey, taskId])
 
@@ -737,6 +970,8 @@ const UnifiedMessageTimeline = memo(function UnifiedMessageTimeline({
         streaming: true,
         expertName: activeExpert?.name,
         expertTeamName: activeExpertTeam?.name,
+        ...(entry.thinking ? { thinking: entry.thinking } : {}),
+        ...(entry.thinkingStatus ? { thinkingStatus: entry.thinkingStatus } : {}),
       },
       createdAt: entry.createdAt,
     }))
@@ -762,6 +997,7 @@ const UnifiedMessageTimeline = memo(function UnifiedMessageTimeline({
           isLastInRun={lastAssistantMessageIds.has(message.id) || (
             message.metadata?.streaming === true && index === timelineMessages.length - 1
           )}
+          isLatestTimelineItem={index === timelineMessages.length - 1}
         />
       ))}
     </>
@@ -772,7 +1008,7 @@ const UnifiedMessageTimeline = memo(function UnifiedMessageTimeline({
  * 消息流列表容器组件
  */
 export default function TaskDetailMessageList() {
-  const { messages, isAgentWorking, activeExpert, activeExpertTeam, currentRun, scrollContainerRef, handleMessageScroll, shouldAutoScrollRef } = useTaskDetail()
+  const { messages, isAgentWorking, activeClarification, activeExpert, activeExpertTeam, currentRun, scrollContainerRef, handleMessageScroll, shouldAutoScrollRef } = useTaskDetail()
   const bottomAnchorRef = useRef<HTMLDivElement>(null)
 
   // 计算每一轮 Agent Run 的最后一条 Assistant 消息 ID 集合
@@ -807,13 +1043,13 @@ export default function TaskDetailMessageList() {
     return ids
   }, [messages])
 
-  // 当新消息产生或执行状态变更时，在绘制前同步触底
+  // 当新消息产生、执行状态变更或弹出内联反问卡片时，在绘制前同步触底
   useLayoutEffect(() => {
     const container = scrollContainerRef.current
     if (container && shouldAutoScrollRef.current) {
       container.scrollTop = container.scrollHeight
     }
-  }, [messages.length, isAgentWorking, scrollContainerRef, shouldAutoScrollRef])
+  }, [messages.length, isAgentWorking, activeClarification?.id, scrollContainerRef, shouldAutoScrollRef])
 
   return (
     <div
@@ -836,6 +1072,9 @@ export default function TaskDetailMessageList() {
         messages={messages}
         lastAssistantMessageIds={lastAssistantMessageIds}
       />
+
+      {/* 反问补充卡片：紧跟在最新一条消息块下方渲染 */}
+      <UserClarificationCard />
 
       {isAgentWorking && (
         <div
@@ -867,7 +1106,7 @@ export default function TaskDetailMessageList() {
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
             <span style={{ fontSize: '12px', fontWeight: 600, color: '#334155', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              {activeExpertTeam?.name ?? activeExpert?.name ?? 'STclaw'} 正在执行中
+              {activeExpertTeam?.name ?? activeExpert?.name ?? 'Anybuddy'} 正在执行中
             </span>
             <span style={{ fontSize: '11px', color: '#64748b' }}>
               {(() => {

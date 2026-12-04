@@ -1,9 +1,9 @@
-import type { StclawApi } from '../../shared/ipc.js'
+import type { AnybuddyApi } from '../../shared/ipc.js'
 
 class TaskClient {
-  constructor(private readonly api: StclawApi) {}
+  constructor(private readonly api: AnybuddyApi) {}
 
-  list(filter?: Parameters<StclawApi['task']['list']>[0]) {
+  list(filter?: Parameters<AnybuddyApi['task']['list']>[0]) {
     return this.api.task.list(filter)
   }
 
@@ -11,11 +11,11 @@ class TaskClient {
     return this.api.task.get(taskId)
   }
 
-  create(input: Parameters<StclawApi['task']['create']>[0]) {
+  create(input: Parameters<AnybuddyApi['task']['create']>[0]) {
     return this.api.task.create(input)
   }
 
-  update(taskId: string, input: Parameters<StclawApi['task']['update']>[1]) {
+  update(taskId: string, input: Parameters<AnybuddyApi['task']['update']>[1]) {
     return this.api.task.update(taskId, input)
   }
 
@@ -49,13 +49,13 @@ class TaskClient {
 }
 
 class DraftClient {
-  constructor(private readonly api: StclawApi) {}
+  constructor(private readonly api: AnybuddyApi) {}
 
   get(taskId: string) {
     return this.api.draft.get(taskId)
   }
 
-  save(taskId: string, input: Parameters<StclawApi['draft']['save']>[1]) {
+  save(taskId: string, input: Parameters<AnybuddyApi['draft']['save']>[1]) {
     return this.api.draft.save(taskId, input)
   }
 
@@ -65,25 +65,25 @@ class DraftClient {
 }
 
 class MessageClient {
-  constructor(private readonly api: StclawApi) {}
+  constructor(private readonly api: AnybuddyApi) {}
 
   list(taskId: string) {
     return this.api.message.list(taskId)
   }
 
-  create(taskId: string, input: Parameters<StclawApi['message']['create']>[1]) {
+  create(taskId: string, input: Parameters<AnybuddyApi['message']['create']>[1]) {
     return this.api.message.create(taskId, input)
   }
 }
 
 class WorkspaceClient {
-  constructor(private readonly api: StclawApi) {}
+  constructor(private readonly api: AnybuddyApi) {}
 
   list() {
     return this.api.workspace.list()
   }
 
-  createFromPath(input: Parameters<StclawApi['workspace']['createFromPath']>[0]) {
+  createFromPath(input: Parameters<AnybuddyApi['workspace']['createFromPath']>[0]) {
     return this.api.workspace.createFromPath(input)
   }
 
@@ -109,7 +109,7 @@ class WorkspaceClient {
     return this.api.workspace.openFolder(workspaceId)
   }
 
-  listTasks(workspaceId: string, filter?: Parameters<StclawApi['workspace']['listTasks']>[1]) {
+  listTasks(workspaceId: string, filter?: Parameters<AnybuddyApi['workspace']['listTasks']>[1]) {
     return this.api.workspace.listTasks(workspaceId, filter)
   }
 
@@ -121,31 +121,36 @@ class WorkspaceClient {
     return this.api.workspace.scanArtifacts(taskId)
   }
 
+  /** 列出指定工作区目录下的文件列表（供 @ 文件引用使用） */
+  listFiles(workspaceId: string) {
+    return this.api.workspace.listFiles(workspaceId)
+  }
+
   readFile(absolutePath: string, encoding?: 'utf8' | 'base64') {
     return this.api.workspace.readFile(absolutePath, encoding)
   }
 }
 
 class SettingsClient {
-  constructor(private readonly api: StclawApi) {}
+  constructor(private readonly api: AnybuddyApi) {}
 
   get() {
     return this.api.settings.get()
   }
 
-  update(input: Parameters<StclawApi['settings']['update']>[0]) {
+  update(input: Parameters<AnybuddyApi['settings']['update']>[0]) {
     return this.api.settings.update(input)
   }
 }
 
 class ExpertClient {
-  constructor(private readonly api: StclawApi) {}
+  constructor(private readonly api: AnybuddyApi) {}
 
   list() {
     return this.api.expert.list()
   }
 
-  create(input: Parameters<StclawApi['expert']['create']>[0]) {
+  create(input: Parameters<AnybuddyApi['expert']['create']>[0]) {
     return this.api.expert.create(input)
   }
 
@@ -155,7 +160,7 @@ class ExpertClient {
 }
 
 class ExpertTeamClient {
-  constructor(private readonly api: StclawApi) {}
+  constructor(private readonly api: AnybuddyApi) {}
 
   list() {
     return this.api.expertTeam.list()
@@ -163,7 +168,7 @@ class ExpertTeamClient {
 }
 
 class AgentRunClient {
-  constructor(private readonly api: StclawApi) {}
+  constructor(private readonly api: AnybuddyApi) {}
 
   listActive() {
     return this.api.agentRun.listActive()
@@ -185,7 +190,7 @@ class AgentRunClient {
     return this.api.agentRun.get(runId)
   }
 
-  start(taskId: string, input?: Parameters<StclawApi['agentRun']['start']>[1]) {
+  start(taskId: string, input?: Parameters<AnybuddyApi['agentRun']['start']>[1]) {
     return this.api.agentRun.start(taskId, input)
   }
 
@@ -209,17 +214,17 @@ class AgentRunClient {
     return this.api.agentRun.clearByTask(taskId)
   }
 
-  subscribeActive(listener: Parameters<StclawApi['agentRun']['subscribeActive']>[0]) {
+  subscribeActive(listener: Parameters<AnybuddyApi['agentRun']['subscribeActive']>[0]) {
     return this.api.agentRun.subscribeActive(listener)
   }
 
-  subscribeTask(taskId: string, listener: Parameters<StclawApi['agentRun']['subscribeTask']>[1]) {
+  subscribeTask(taskId: string, listener: Parameters<AnybuddyApi['agentRun']['subscribeTask']>[1]) {
     return this.api.agentRun.subscribeTask(taskId, listener)
   }
 }
 
 class ConfigClient {
-  constructor(private readonly api: StclawApi) {}
+  constructor(private readonly api: AnybuddyApi) {}
 
   readModels() {
     return this.api.config.readModels()
@@ -241,12 +246,12 @@ class ConfigClient {
     return this.api.config.listSkills()
   }
 
-  importSkill(input?: Parameters<StclawApi['config']['importSkill']>[0]) {
+  importSkill(input?: Parameters<AnybuddyApi['config']['importSkill']>[0]) {
     return this.api.config.importSkill(input)
   }
 }
 
-export type StclawClients = {
+export type AnybuddyClients = {
   task: TaskClient
   draft: DraftClient
   message: MessageClient
@@ -259,10 +264,9 @@ export type StclawClients = {
 }
 
 /* 兼容性类型别名 */
-export type CulclawClients = StclawClients
-export type AnybuddyClients = StclawClients
+export type CulclawClients = AnybuddyClients
 
-export function createStclawClients(api: StclawApi): StclawClients {
+export function createAnybuddyClients(api: AnybuddyApi): AnybuddyClients {
   return {
     task: new TaskClient(api),
     draft: new DraftClient(api),
@@ -277,7 +281,6 @@ export function createStclawClients(api: StclawApi): StclawClients {
 }
 
 /**
- * 兼容性导出的别名，统一桥接至 createStclawClients
+ * 兼容性导出的别名，统一桥接至 createAnybuddyClients
  */
-export const createCulclawClients = createStclawClients
-export const createAnybuddyClients = createStclawClients
+export const createCulclawClients = createAnybuddyClients

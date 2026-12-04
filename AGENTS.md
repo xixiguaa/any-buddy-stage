@@ -35,7 +35,7 @@
 
 ## 跨进程边界
 
-- 渲染进程代码必须通过 `window.stclaw` (或 `window.culclaw` / `window.anybuddy` 兼容层) 调用主进程能力；不要在 `src/renderer/` 中导入 Electron、Node API 或直接访问文件系统。
+- 渲染进程代码必须通过 `window.anybuddy` (或 `window.culclaw` 兼容层) 调用主进程能力；不要在 `src/renderer/` 中导入 Electron、Node API 或直接访问文件系统。
 - 新增或修改 IPC 时，同时更新四处：`src/shared/ipc.ts`、`src/preload/bridge.ts`、`src/main/ipc/register-ipc-handlers.ts` 和 `src/renderer/api/clients.ts`。
 - 共享载荷与领域类型位于 `src/shared/types.ts`。在接入界面或服务前，先在共享层明确 IPC 契约。
 - 新增运行时订阅时，注意释放 `ipcRenderer` 监听器，保持 `subscribeActive` 与 `subscribeTask` 返回取消订阅函数的现有模式。

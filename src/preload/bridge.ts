@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { IPC_CHANNELS } from '../shared/ipc.js'
-import type { StclawApi } from '../shared/ipc.js'
+import type { AnybuddyApi } from '../shared/ipc.js'
 import type {
   AgentEvent,
   AgentRun,
@@ -25,6 +25,7 @@ import type {
   Workspace,
   WorkspaceSummary,
   WorkspaceArtifact,
+  WorkspaceFileItem,
   LocalSkillItem,
 } from '../shared/types.js'
 
@@ -32,8 +33,8 @@ async function invoke<T>(channel: string, ...args: unknown[]): Promise<IpcResult
   return ipcRenderer.invoke(channel, ...args) as Promise<IpcResult<T>>
 }
 
-// 创建 STclaw 主进程与渲染进程通信的统一 Bridge 实例
-const stclawApi: StclawApi = {
+// 创建 Anybuddy 主进程与渲染进程通信的统一 Bridge 实例
+const anybuddyApi: AnybuddyApi = {
   task: {
     list: filter => invoke<TaskSummary[]>(IPC_CHANNELS.tasksList, filter),
     get: taskId => invoke<Task | null>(IPC_CHANNELS.tasksGet, taskId),
@@ -70,6 +71,7 @@ const stclawApi: StclawApi = {
     listTasks: (workspaceId, filter) => invoke<TaskSummary[]>(IPC_CHANNELS.workspacesListTasks, workspaceId, filter),
     setDefault: workspaceId => invoke<AppSettings>(IPC_CHANNELS.workspacesSetDefault, workspaceId),
     scanArtifacts: taskId => invoke(IPC_CHANNELS.workspacesScanArtifacts, taskId),
+    listFiles: workspaceId => invoke<WorkspaceFileItem[]>(IPC_CHANNELS.workspacesListFiles, workspaceId),
     readFile: (absolutePath, encoding) => invoke(IPC_CHANNELS.workspacesReadFile, absolutePath, encoding),
   },
   settings: {
@@ -123,9 +125,7 @@ const stclawApi: StclawApi = {
 }
 
 // 向渲染进程全局 Window 对象注入 API 桥接点
-contextBridge.exposeInMainWorld('stclaw', stclawApi)
-contextBridge.exposeInMainWorld('stclawApi', stclawApi)
-contextBridge.exposeInMainWorld('culclaw', stclawApi)
-contextBridge.exposeInMainWorld('culclawApi', stclawApi)
-contextBridge.exposeInMainWorld('anybuddy', stclawApi)
-contextBridge.exposeInMainWorld('anybuddyApi', stclawApi)
+contextBridge.exposeInMainWorld('anybuddy', anybuddyApi)
+contextBridge.exposeInMainWorld('anybuddyApi', anybuddyApi)
+contextBridge.exposeInMainWorld('culclaw', anybuddyApi)
+contextBridge.exposeInMainWorld('culclawApi', anybuddyApi)

@@ -1,6 +1,6 @@
 import { useCallback, useMemo } from 'react'
 import type { CreateTaskInput, TaskAttachment, TaskDraft } from '../../../shared/types.js'
-import { createStclawClients } from '../../api/clients.js'
+import { createAnybuddyClients } from '../../api/clients.js'
 import { rendererApi } from '../../api/bridge.js'
 import TaskComposer from '../../components/TaskComposer.js'
 import { useTaskDetail } from './TaskDetailContext.js'
@@ -25,7 +25,7 @@ export default function TaskDetailComposerSection() {
   // 记忆化取消当前运行的回调
   const handleStop = useCallback(async () => {
     if (!currentRun) return
-    const clients = createStclawClients(rendererApi)
+    const clients = createAnybuddyClients(rendererApi)
     const result = await clients.agentRun.cancel(currentRun.id)
     if (!result.ok) {
       throw new Error(result.error.message)
@@ -69,7 +69,7 @@ export default function TaskDetailComposerSection() {
       attachments?: TaskAttachment[]
     }
   ) => {
-    const clients = createStclawClients(rendererApi)
+    const clients = createAnybuddyClients(rendererApi)
     const updateResult = await clients.task.update(taskId, {
       mode: options.mode,
       modelId: options.modelId,
@@ -94,6 +94,7 @@ export default function TaskDetailComposerSection() {
       <TaskComposer
         workspaces={workspaces}
         draft={drafts[taskId]}
+        defaultWorkspaceId={task.primaryWorkspaceId}
         defaultMode={task.mode}
         defaultModelId={task.modelId}
         defaultPermissionMode={task.permissionMode}

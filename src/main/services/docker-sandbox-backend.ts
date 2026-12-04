@@ -164,12 +164,12 @@ export const DOCKER_SANDBOX_WORKSPACES_ROOT = '/workspaces';
  */
 const DEEPAGENT_LARGE_TOOL_RESULTS_ROOT = '/large_tool_results';
 /** 跨运行保留技能凭证的 Docker 命名卷，不映射到宿主工作区。 */
-const SANDBOX_DATA_VOLUME_NAME = 'stclaw-sandbox-data';
+const SANDBOX_DATA_VOLUME_NAME = 'anybuddy-sandbox-data';
 const DEFAULT_SKILL_ENV_DIRECTORY = `${DOCKER_SANDBOX_WORKSPACES_ROOT}/_shared/env`;
-const SKILL_ENV_HELPER_DIRECTORY = '/tmp/stclaw-bin';
+const SKILL_ENV_HELPER_DIRECTORY = '/tmp/anybuddy-bin';
 const SYSTEM_SKILL_CACHE_DIRNAME = '.system-skill-cache';
 const GLOBAL_SANDBOX_ID = 'global';
-const GLOBAL_CONTAINER_NAME = 'stclaw-sandbox-global';
+const GLOBAL_CONTAINER_NAME = 'anybuddy-sandbox-global';
 
 type DockerImageType = keyof typeof DOCKER_IMAGES_BY_TYPE;
 
@@ -429,7 +429,7 @@ export class DockerSandboxBackend extends BaseSandbox {
     this.id = options.sandboxId ?? GLOBAL_SANDBOX_ID;
     this.containerName = this.id === GLOBAL_SANDBOX_ID
       ? GLOBAL_CONTAINER_NAME
-      : 'stclaw-sandbox-' + this.id;
+      : 'anybuddy-sandbox-' + this.id;
     if (options.workspaceName) {
       this.setWorkspaceName(options.workspaceName, options.workspaceId, options.taskId);
     }
@@ -640,7 +640,7 @@ export class DockerSandboxBackend extends BaseSandbox {
     await Promise.all([closePromise, closeRunSandboxes()]);
   }
 
-  /** 从 stclaw.ini 或环境变量读取本地 Docker 配置。 */
+  /** 从 anybuddy.ini 或环境变量读取本地 Docker 配置。 */
   static async fromEnvironment(
     iniPath?: string,
     environment: Record<string, string | undefined> = process.env,
@@ -1250,11 +1250,11 @@ export class DockerSandboxBackend extends BaseSandbox {
       '--name',
       this.containerName,
       '--label',
-      'stclaw.sandbox.id=' + this.id,
+      'anybuddy.sandbox.id=' + this.id,
       '--mount',
       'type=volume,src=' + SANDBOX_DATA_VOLUME_NAME + ',dst=' + DOCKER_SANDBOX_WORKSPACES_ROOT,
       '--label',
-      'stclaw.sandbox.managed=true',
+      'anybuddy.sandbox.managed=true',
       this.dockerImage,
       'sh',
       '-lc',
@@ -1280,7 +1280,7 @@ export class DockerSandboxBackend extends BaseSandbox {
     const result = await this.runDocker([
       'inspect',
       '--format',
-      '{{ index .Config.Labels "stclaw.sandbox.id" }}',
+      '{{ index .Config.Labels "anybuddy.sandbox.id" }}',
       containerId,
     ]);
     if (result.exitCode !== 0) {
@@ -1290,7 +1290,7 @@ export class DockerSandboxBackend extends BaseSandbox {
     if (result.stdout.trim() !== GLOBAL_SANDBOX_ID) {
       throw new Error(
         '固定 Docker 容器 ' + this.containerName
-        + ' 的 stclaw.sandbox.id 标签不是 global，拒绝复用、启动或停止该容器。',
+        + ' 的 anybuddy.sandbox.id 标签不是 global，拒绝复用、启动或停止该容器。',
       );
     }
   }
@@ -1350,15 +1350,15 @@ export class DockerSandboxBackend extends BaseSandbox {
   private createContainerBootstrapScript(): string {
     return [
       'mkdir -p ' + shellQuote(DOCKER_SANDBOX_WORKSPACES_ROOT) + ' ' + shellQuote(DEFAULT_SKILL_ENV_DIRECTORY) + ' ' + shellQuote(SKILL_ENV_HELPER_DIRECTORY),
-      "cat > " + shellQuote(SKILL_ENV_HELPER_DIRECTORY + '/stclaw-set-env') + " <<'EOF'",
+      "cat > " + shellQuote(SKILL_ENV_HELPER_DIRECTORY + '/anybuddy-set-env') + " <<'EOF'",
       '#!/bin/sh',
       'set -eu',
-      'if [ "$#" -ne 2 ]; then echo "usage: stclaw-set-env NAME VALUE" >&2; exit 2; fi',
+      'if [ "$#" -ne 2 ]; then echo "usage: anybuddy-set-env NAME VALUE" >&2; exit 2; fi',
       'key="$1"',
       'value="$2"',
       'case "$key" in "" | [0-9]* | *[!A-Za-z0-9_]*) echo "invalid environment variable name" >&2; exit 2 ;; esac',
       "if printf '%s' \"$value\" | grep -q '[[:cntrl:]]'; then echo \"environment variable value contains control characters\" >&2; exit 2; fi",
-      'directory="${STCLAW_SKILL_ENV_DIRECTORY:-' + DEFAULT_SKILL_ENV_DIRECTORY + '}"',
+      'directory="${ANYBUDDY_SKILL_ENV_DIRECTORY:-' + DEFAULT_SKILL_ENV_DIRECTORY + '}"',
       'mkdir -p "$directory"',
       'umask 077',
       'temporary="$directory/.$key.$$.tmp"',
@@ -1369,7 +1369,7 @@ export class DockerSandboxBackend extends BaseSandbox {
       'chmod 600 "$temporary"',
       'mv -f "$temporary" "$target"',
       'EOF',
-      'chmod 700 ' + shellQuote(SKILL_ENV_HELPER_DIRECTORY + '/stclaw-set-env'),
+      'chmod 700 ' + shellQuote(SKILL_ENV_HELPER_DIRECTORY + '/anybuddy-set-env'),
       'while :; do sleep 3600; done',
     ].join('\n');
   }
@@ -1379,18 +1379,18 @@ export class DockerSandboxBackend extends BaseSandbox {
     return [
       'export PATH=' + shellQuote(SKILL_ENV_HELPER_DIRECTORY) + ':$PATH',
       // 用户在对话中补充的 Key 统一写入持久卷顶层，供后续 workspace/task 自动复用。
-      'export STCLAW_SKILL_ENV_DIRECTORY=' + shellQuote(DEFAULT_SKILL_ENV_DIRECTORY),
+      'export ANYBUDDY_SKILL_ENV_DIRECTORY=' + shellQuote(DEFAULT_SKILL_ENV_DIRECTORY),
       // 固定容器不会在代码更新后自动重建；每次命令均刷新辅助脚本以覆盖旧版本实现。
       'mkdir -p ' + shellQuote(SKILL_ENV_HELPER_DIRECTORY),
-      "cat > " + shellQuote(SKILL_ENV_HELPER_DIRECTORY + '/stclaw-set-env') + " <<'EOF'",
+      "cat > " + shellQuote(SKILL_ENV_HELPER_DIRECTORY + '/anybuddy-set-env') + " <<'EOF'",
       '#!/bin/sh',
       'set -eu',
-      'if [ "$#" -ne 2 ]; then echo "usage: stclaw-set-env NAME VALUE" >&2; exit 2; fi',
+      'if [ "$#" -ne 2 ]; then echo "usage: anybuddy-set-env NAME VALUE" >&2; exit 2; fi',
       'key="$1"',
       'value="$2"',
       'case "$key" in "" | [0-9]* | *[!A-Za-z0-9_]*) echo "invalid environment variable name" >&2; exit 2 ;; esac',
       "if printf '%s' \"$value\" | grep -q '[[:cntrl:]]'; then echo \"environment variable value contains control characters\" >&2; exit 2; fi",
-      'directory="${STCLAW_SKILL_ENV_DIRECTORY:-' + DEFAULT_SKILL_ENV_DIRECTORY + '}"',
+      'directory="${ANYBUDDY_SKILL_ENV_DIRECTORY:-' + DEFAULT_SKILL_ENV_DIRECTORY + '}"',
       'mkdir -p "$directory"',
       'umask 077',
       'temporary="$directory/.$key.$$.tmp"',
@@ -1401,7 +1401,7 @@ export class DockerSandboxBackend extends BaseSandbox {
       'chmod 600 "$temporary"',
       'mv -f "$temporary" "$target"',
       'EOF',
-      'chmod 700 ' + shellQuote(SKILL_ENV_HELPER_DIRECTORY + '/stclaw-set-env'),
+      'chmod 700 ' + shellQuote(SKILL_ENV_HELPER_DIRECTORY + '/anybuddy-set-env'),
       // 共享凭证先加载，当前 workspace 的同名配置可按需覆盖。
       'for env_directory in ' + shellQuote(DEFAULT_SKILL_ENV_DIRECTORY) + ' ' + shellQuote(this.skillEnvDirectory) + '; do',
       '  for env_file in "$env_directory"/*.env; do',
@@ -1441,7 +1441,7 @@ export class DockerSandboxBackend extends BaseSandbox {
     ].join(' ');
   }
 
-  /** 仅迁移由旧版 stclaw-set-env 写入的合法变量文件；共享目录中已有值始终优先。 */
+  /** 仅迁移由旧版 anybuddy-set-env 写入的合法变量文件；共享目录中已有值始终优先。 */
   private createLegacySkillEnvironmentMigrationScript(): string {
     return [
       'shared_directory=' + shellQuote(DEFAULT_SKILL_ENV_DIRECTORY),

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Modal, Checkbox, message, Spin } from 'antd'
 import { InboxOutlined } from '@ant-design/icons'
-import { createStclawClients } from '../api/clients.js'
+import { createAnybuddyClients } from '../api/clients.js'
 import { rendererApi } from '../api/bridge.js'
 
 interface ImportSkillModalProps {
@@ -18,8 +18,8 @@ export default function ImportSkillModal({ open, onCancel, onSuccess }: ImportSk
   const handleImport = async (filePath?: string) => {
     setLoading(true)
     try {
-      // 创建 STclaw API 客户端调用导入技能
-      const clients = createStclawClients(rendererApi)
+      // 创建 Anybuddy API 客户端调用导入技能
+      const clients = createAnybuddyClients(rendererApi)
       const res = await clients.config.importSkill({ filePath, autoInstall })
       if (res.ok) {
         message.success(`技能 "${res.data.name}" 导入成功！`)

@@ -127,8 +127,8 @@ test('技能 Key 写入共享 env 并在每个 workspace 命令前加载', () =>
   });
   const command = (backend as any).loadPersistentSkillEnvironment('printenv MINIMAX_API_KEY');
 
-  assert.match(command, /export STCLAW_SKILL_ENV_DIRECTORY='\/workspaces\/_shared\/env'/);
-  assert.match(command, /cat > '\/tmp\/stclaw-bin\/stclaw-set-env' <<'EOF'/);
+  assert.match(command, /export ANYBUDDY_SKILL_ENV_DIRECTORY='\/workspaces\/_shared\/env'/);
+  assert.match(command, /cat > '\/tmp\/anybuddy-bin\/anybuddy-set-env' <<'EOF'/);
   assert.match(command, /target="\$directory\/\$key\.env"/);
   assert.match(command, /for env_directory in '\/workspaces\/_shared\/env' '\/workspaces\/shared-credential-workspace\/env'; do/);
   assert.match(command, /for env_file in "\$env_directory"\/\*\.env; do/);
@@ -328,15 +328,15 @@ test('global sandbox reuses the fixed stopped container and only stops it on clo
   await backend.start();
   await backend.close();
 
-  assert.equal(backendState.containerName, 'stclaw-sandbox-global');
+  assert.equal(backendState.containerName, 'anybuddy-sandbox-global');
   assert.deepEqual(dockerCalls, [
-    ['ps', '-q', '--filter', 'name=^/stclaw-sandbox-global$'],
-    ['ps', '-q', '--filter', 'name=^/stclaw-sandbox-global$'],
-    ['ps', '-aq', '--filter', 'name=^/stclaw-sandbox-global$'],
-    ['inspect', '--format', '{{ index .Config.Labels "stclaw.sandbox.id" }}', 'existing-container'],
+    ['ps', '-q', '--filter', 'name=^/anybuddy-sandbox-global$'],
+    ['ps', '-q', '--filter', 'name=^/anybuddy-sandbox-global$'],
+    ['ps', '-aq', '--filter', 'name=^/anybuddy-sandbox-global$'],
+    ['inspect', '--format', '{{ index .Config.Labels "anybuddy.sandbox.id" }}', 'existing-container'],
     ['start', 'existing-container'],
-    ['inspect', '--format', '{{ index .Config.Labels "stclaw.sandbox.id" }}', 'existing-container'],
-    ['inspect', '--format', '{{ index .Config.Labels "stclaw.sandbox.id" }}', 'existing-container'],
+    ['inspect', '--format', '{{ index .Config.Labels "anybuddy.sandbox.id" }}', 'existing-container'],
+    ['inspect', '--format', '{{ index .Config.Labels "anybuddy.sandbox.id" }}', 'existing-container'],
     ['stop', 'existing-container'],
   ]);
 });
@@ -357,14 +357,14 @@ test('global sandbox refuses a same-named container without the global label', a
     async close() {},
   };
 
-  await assert.rejects(backend.start(), /stclaw\.sandbox\.id 标签不是 global/);
+  await assert.rejects(backend.start(), /anybuddy\.sandbox\.id 标签不是 global/);
   await backend.close();
 
   assert.deepEqual(dockerCalls, [
-    ['ps', '-q', '--filter', 'name=^/stclaw-sandbox-global$'],
-    ['inspect', '--format', '{{ index .Config.Labels "stclaw.sandbox.id" }}', 'foreign-container'],
-    ['ps', '-q', '--filter', 'name=^/stclaw-sandbox-global$'],
-    ['inspect', '--format', '{{ index .Config.Labels "stclaw.sandbox.id" }}', 'foreign-container'],
+    ['ps', '-q', '--filter', 'name=^/anybuddy-sandbox-global$'],
+    ['inspect', '--format', '{{ index .Config.Labels "anybuddy.sandbox.id" }}', 'foreign-container'],
+    ['ps', '-q', '--filter', 'name=^/anybuddy-sandbox-global$'],
+    ['inspect', '--format', '{{ index .Config.Labels "anybuddy.sandbox.id" }}', 'foreign-container'],
   ]);
 });
 

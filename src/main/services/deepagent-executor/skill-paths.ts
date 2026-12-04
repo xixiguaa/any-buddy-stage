@@ -9,7 +9,7 @@ import { isRuntimeEnvironmentDirectory } from '../docker-sandbox-backend.js';
 import type { DockerSandboxBackendInstance } from './types.js';
 
 /** 应用全局配置/数据目录名称 */
-export const STCLAW_DIRNAME = CONFIG_DIR_NAME;
+export const ANYBUDDY_DIRNAME = CONFIG_DIR_NAME;
 /** 系统技能缓存目录名称 */
 export const SYSTEM_SKILL_CACHE_DIRNAME = '.system-skill-cache';
 /** 全局技能存储子目录名称 */
@@ -17,14 +17,18 @@ const GLOBAL_SKILLS_DIRNAME = 'skills';
 
 /**
  * 获取系统用户全局技能存储根目录
- * 优先使用 ~/.stclaw/cache/skills，若不存在则回退兼容 ~/.stclaw/skills
+ * 优先使用 ~/.anybuddy/skills（内置与导入技能写入位置），若不存在则回退兼容 ~/.anybuddy/cache/skills
  */
 export function getGlobalSkillsRoot() {
-  const cacheSkillsRoot = path.join(os.homedir(), STCLAW_DIRNAME, 'cache', GLOBAL_SKILLS_DIRNAME);
+  const primarySkillsRoot = path.join(os.homedir(), ANYBUDDY_DIRNAME, GLOBAL_SKILLS_DIRNAME);
+  if (existsSync(primarySkillsRoot)) {
+    return primarySkillsRoot;
+  }
+  const cacheSkillsRoot = path.join(os.homedir(), ANYBUDDY_DIRNAME, 'cache', GLOBAL_SKILLS_DIRNAME);
   if (existsSync(cacheSkillsRoot)) {
     return cacheSkillsRoot;
   }
-  return path.join(os.homedir(), STCLAW_DIRNAME, GLOBAL_SKILLS_DIRNAME);
+  return primarySkillsRoot;
 }
 
 /**

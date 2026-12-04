@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState, useCallback } from 'react'
-import { createStclawClients } from '../api/clients.js'
+import { createAnybuddyClients } from '../api/clients.js'
 import { rendererApi } from '../api/bridge.js'
 import { Input, Select, Button, Space, Divider, Checkbox, Tooltip, Modal, Tag, Image, Badge } from 'antd'
 import {
@@ -21,7 +21,7 @@ import {
   PaperClipOutlined,
   CloseCircleFilled,
 } from '@ant-design/icons'
-import type { CreateTaskInput, ExpertPreset, ModelApiMode, ModelConfig, TaskAttachment, TaskDraft, WorkspaceSummary, LocalSkillItem } from '../../shared/types.js'
+import type { CreateTaskInput, ExpertPreset, ModelApiMode, ModelConfig, TaskAttachment, TaskDraft, WorkspaceSummary, WorkspaceFileItem, LocalSkillItem } from '../../shared/types.js'
 import { getExpertInitialPrompt, isExpertInitialPrompt } from '../../shared/prompts/index.js'
 import { DEFAULT_WORKSPACE_LABEL } from '../../shared/constants.js'
 import { useAppStore } from '../stores/app-store.js'
@@ -30,8 +30,146 @@ import { useNavigate } from 'react-router-dom'
 import CustomPopover from './Popover.js'
 /* 引入 TaskComposer 模块独立样式 */
 import './TaskComposer.scss'
+import './MentionMessageContent.scss'
 import FileAttachmentBlock, { isImageAttachment } from './FileAttachmentBlock.js'
+import ComposerCommandMenu from './ComposerCommandMenu.js'
 import SkillIcon from './SkillIcon.js'
+import {
+  escapeHtml,
+  extractMentionedSkillNames,
+  formatMentionTextForTitle,
+  isImageExtension,
+  parseMentionSegments,
+  serializeFileMention,
+  serializeSkillMention,
+} from '../utils/mention-format.js'
+
+/** 输入框命令与文件引用触发状态 */
+type CommandTriggerState = {
+  /** 触发符号类型：'/' 选择技能，'@' 引用工作区文件 */
+  type: '/' | '@'
+  /** 触发符号后的实时筛选关键字 */
+  query: string
+}
+
+/** 记录触发符在文本节点中的位置范围，供选中后精确替换为行内小块 */
+type MentionRangeState = {
+  type: '/' | '@'
+  textNode: Text
+  startOffset: number
+  endOffset: number
+}
+
+/**
+ * 创建行内 HTML Mention 小块元素（不可编辑胶囊）
+ */
+function createMentionChipElement(
+  type: 'file' | 'skill',
+  data: { name: string; path?: string },
+): HTMLSpanElement {
+  const chip = document.createElement('span')
+  const isImage = type === 'file' && isImageExtension(data.path || data.name)
+  chip.className = `mention-chip-inline is-${type}${isImage ? ' is-image' : ''}`
+  chip.setAttribute('contenteditable', 'false')
+  chip.setAttribute('data-mention-type', type)
+  chip.setAttribute('data-name', data.name)
+  if (data.path) {
+    chip.setAttribute('data-path', data.path)
+  }
+
+  const iconSvg = type === 'skill'
+    ? '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>'
+    : isImage
+      ? '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>'
+      : '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>'
+
+  const titleText = type === 'file' ? (data.path || data.name) : `技能: ${data.name}`
+  chip.innerHTML = `
+    <span class="chip-icon">${iconSvg}</span>
+    <span class="chip-name" title="${escapeHtml(titleText)}">${escapeHtml(data.name)}</span>
+    <span class="chip-close" data-action="remove" title="移除">×</span>
+  `
+  return chip
+}
+
+/**
+ * 将 contenteditable 编辑器 DOM 序列化为包含 @[...](file:...) / @[...](skill) 标记的文本
+ */
+function serializeEditorContent(editor: HTMLElement): string {
+  let text = ''
+  const traverse = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      text += (node.textContent ?? '').replace(/\u00A0/g, ' ')
+      return
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) {
+      return
+    }
+
+    const el = node as HTMLElement
+    const mentionType = el.getAttribute('data-mention-type')
+    if (mentionType === 'file') {
+      const name = el.getAttribute('data-name') ?? ''
+      const filePath = el.getAttribute('data-path') ?? ''
+      text += serializeFileMention(name, filePath || undefined)
+      return
+    }
+    if (mentionType === 'skill') {
+      const name = el.getAttribute('data-name') ?? ''
+      text += serializeSkillMention(name)
+      return
+    }
+    if (el.tagName === 'BR') {
+      text += '\n'
+      return
+    }
+
+    const isBlock = el.tagName === 'DIV' || el.tagName === 'P'
+    if (isBlock) {
+      if (text.length > 0 && !text.endsWith('\n')) {
+        text += '\n'
+      }
+      const isOnlyBr = el.childNodes.length === 1 && (el.firstChild as HTMLElement)?.tagName === 'BR'
+      if (isOnlyBr) {
+        if (text.length === 0 || text.endsWith('\n')) {
+          text += '\n'
+        }
+        return
+      }
+      el.childNodes.forEach(child => traverse(child))
+      return
+    }
+
+    el.childNodes.forEach(child => traverse(child))
+  }
+
+  editor.childNodes.forEach(child => traverse(child))
+  if (!editor.querySelector('[data-mention-type]') && text.replace(/\n/g, '') === '') {
+    return ''
+  }
+  return text
+}
+
+/**
+ * 将序列化字符串重新渲染为 contenteditable 编辑器内的文本与内联小块节点
+ */
+function renderSerializedToEditor(editor: HTMLElement, serialized: string) {
+  editor.innerHTML = ''
+  if (!serialized) return
+
+  const segments = parseMentionSegments(serialized)
+  for (const segment of segments) {
+    if (segment.type === 'text') {
+      if (segment.text) {
+        editor.appendChild(document.createTextNode(segment.text))
+      }
+    } else if (segment.type === 'file') {
+      editor.appendChild(createMentionChipElement('file', { name: segment.name, path: segment.path }))
+    } else {
+      editor.appendChild(createMentionChipElement('skill', { name: segment.name }))
+    }
+  }
+}
 
 /** 浅比对两个字符串数组是否相同，避免对大体积 Base64 图片进行昂贵的 JSON.stringify */
 function areStringArraysEqual(a?: string[], b?: string[]): boolean {
@@ -310,6 +448,81 @@ export default function TaskComposer({
   const [attachedImages, setAttachedImages] = useState<string[]>(draft?.attachedImages ?? [])
   const [attachments, setAttachments] = useState<TaskAttachment[]>(draft?.attachments ?? [])
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const editorRef = useRef<HTMLDivElement | null>(null)
+  const lastSyncedSerializedRef = useRef<string>('')
+  const mentionRangeRef = useRef<MentionRangeState | null>(null)
+  const isComposingRef = useRef(false)
+  const workspaceFilesRequestIdRef = useRef(0)
+
+  // `/` 技能弹出与 `@` 工作区文件引用弹出状态
+  const [commandTrigger, setCommandTrigger] = useState<CommandTriggerState | null>(null)
+  const [commandActiveIndex, setCommandActiveIndex] = useState(0)
+  const [workspaceFiles, setWorkspaceFiles] = useState<WorkspaceFileItem[]>([])
+  const [workspaceFilesLoading, setWorkspaceFilesLoading] = useState(false)
+
+  // 当外部原因更新 message（切换任务草稿、灵感填充、召唤专家、发送清空）时同步回写编辑器 DOM
+  useEffect(() => {
+    const editor = editorRef.current
+    if (!editor) return
+    if (message !== lastSyncedSerializedRef.current) {
+      renderSerializedToEditor(editor, message)
+      lastSyncedSerializedRef.current = message
+    }
+  }, [message])
+
+  /** 将 contenteditable 编辑器内容同步至受控 message 状态 */
+  const syncEditorToState = useCallback(() => {
+    const editor = editorRef.current
+    if (!editor) return
+    if (editor.innerHTML === '<br>') {
+      editor.innerHTML = ''
+    }
+    const serialized = serializeEditorContent(editor)
+    lastSyncedSerializedRef.current = serialized
+    setMessage(serialized)
+  }, [])
+
+  /** 基于当前光标选区检测 `/` 或 `@` 命令触发上下文 */
+  const detectTriggerFromSelection = useCallback(() => {
+    const editor = editorRef.current
+    if (!editor) {
+      mentionRangeRef.current = null
+      setCommandTrigger(null)
+      return
+    }
+    const selection = window.getSelection()
+    if (!selection || selection.rangeCount === 0) {
+      mentionRangeRef.current = null
+      setCommandTrigger(null)
+      return
+    }
+    const range = selection.getRangeAt(0)
+    if (!range.collapsed || !editor.contains(range.startContainer) || range.startContainer.nodeType !== Node.TEXT_NODE) {
+      mentionRangeRef.current = null
+      setCommandTrigger(null)
+      return
+    }
+    const textNode = range.startContainer as Text
+    const cursorOffset = range.startOffset
+    const beforeCursor = (textNode.textContent ?? '').slice(0, cursorOffset)
+    const match = /(?:^|[\s\u00A0\n,，、;；:：([{（【"'"])([/@])([^\s\u00A0\n/@]*)$/.exec(beforeCursor)
+    if (!match) {
+      mentionRangeRef.current = null
+      setCommandTrigger(null)
+      return
+    }
+
+    const type = match[1] as '/' | '@'
+    const query = match[2] ?? ''
+    const startOffset = cursorOffset - query.length - 1
+    mentionRangeRef.current = {
+      type,
+      textNode,
+      startOffset,
+      endOffset: cursorOffset,
+    }
+    setCommandTrigger({ type, query })
+  }, [])
 
   // 记录当前组件绑定的 taskId，用于精准感知任务切换
   const currentTaskIdRef = useRef<string | undefined>(draft?.taskId)
@@ -372,7 +585,7 @@ export default function TaskComposer({
   /** 通过主进程原生选择器添加任意文件，只在渲染层保留元数据和源路径引用。 */
   const handleTriggerFilePick = async () => {
     try {
-      const clients = createStclawClients(rendererApi)
+      const clients = createAnybuddyClients(rendererApi)
       const result = await clients.workspace.pickFiles()
       if (result.ok && result.data?.length) {
         const imageAttachments = result.data.filter(file => file.mimeType.startsWith('image/'))
@@ -420,15 +633,39 @@ export default function TaskComposer({
     }
   }
 
-  /* 剪贴板粘贴图片处理 */
-  const handlePaste = useCallback((e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+  /* 剪贴板粘贴处理：支持图片文件上传与纯文本无格式粘贴 */
+  const handleEditorPaste = useCallback((e: React.ClipboardEvent<HTMLDivElement>) => {
     if (e.clipboardData.files && e.clipboardData.files.length > 0) {
       const imageFiles = Array.from(e.clipboardData.files).filter(f => f.type.startsWith('image/'))
       if (imageFiles.length > 0) {
+        e.preventDefault()
         void handleFilesAdded(imageFiles)
+        return
       }
     }
-  }, [handleFilesAdded])
+
+    const plainText = e.clipboardData.getData('text/plain')
+    if (plainText) {
+      e.preventDefault()
+      const editor = editorRef.current
+      const selection = window.getSelection()
+      if (editor && selection && selection.rangeCount > 0) {
+        const range = selection.getRangeAt(0)
+        if (editor.contains(range.commonAncestorContainer)) {
+          range.deleteContents()
+          const textNode = document.createTextNode(plainText)
+          range.insertNode(textNode)
+          const nextRange = document.createRange()
+          nextRange.setStartAfter(textNode)
+          nextRange.collapse(true)
+          selection.removeAllRanges()
+          selection.addRange(nextRange)
+        }
+      }
+      syncEditorToState()
+      detectTriggerFromSelection()
+    }
+  }, [detectTriggerFromSelection, handleFilesAdded, syncEditorToState])
 
   /* 拖拽图片放置处理 */
   const handleDrop = useCallback((e: React.DragEvent<HTMLDivElement>) => {
@@ -545,8 +782,8 @@ export default function TaskComposer({
   const [localSkills, setLocalSkills] = useState<LocalSkillItem[]>([])
   const [skillsLoaded, setSkillsLoaded] = useState(false)
   useEffect(() => {
-    // 使用 STclaw API 客户端获取技能
-    const clients = createStclawClients(rendererApi)
+    // 使用 Anybuddy API 客户端获取技能
+    const clients = createAnybuddyClients(rendererApi)
     void clients.config.listSkills().then(result => {
       if (result.ok) {
         setLocalSkills(result.data)
@@ -560,6 +797,172 @@ export default function TaskComposer({
     if (!skillsLoaded) return parsed
     return parsed.filter(s => localSkills.some(item => item.name === s))
   }, [skills, localSkills, skillsLoaded])
+
+  /** 拉取当前选中工作区下的文件列表，供 `@` 引用弹出框展示 */
+  const loadWorkspaceFiles = useCallback(async (targetWorkspaceId: string) => {
+    if (!targetWorkspaceId) {
+      setWorkspaceFiles([])
+      setWorkspaceFilesLoading(false)
+      return
+    }
+    const requestId = ++workspaceFilesRequestIdRef.current
+    setWorkspaceFilesLoading(true)
+    try {
+      const clients = createAnybuddyClients(rendererApi)
+      const result = await clients.workspace.listFiles(targetWorkspaceId)
+      if (requestId !== workspaceFilesRequestIdRef.current) return
+      if (result.ok) {
+        setWorkspaceFiles(result.data)
+      } else {
+        setWorkspaceFiles([])
+      }
+    } catch {
+      if (requestId === workspaceFilesRequestIdRef.current) {
+        setWorkspaceFiles([])
+      }
+    } finally {
+      if (requestId === workspaceFilesRequestIdRef.current) {
+        setWorkspaceFilesLoading(false)
+      }
+    }
+  }, [])
+
+  // 进入 `@` 引用模式或切换工作区时加载文件列表
+  useEffect(() => {
+    if (commandTrigger?.type === '@') {
+      void loadWorkspaceFiles(workspaceId)
+    }
+  }, [commandTrigger?.type, workspaceId, loadWorkspaceFiles])
+
+  // `/` 或 `@` 弹出菜单的实时关键字过滤
+  const commandQuery = commandTrigger?.query.trim().toLowerCase() ?? ''
+  const commandSkills = useMemo(() => {
+    if (commandTrigger?.type !== '/') return []
+    if (!commandQuery) return localSkills
+    return localSkills.filter(skill => (
+      skill.name.toLowerCase().includes(commandQuery)
+      || (skill.description && skill.description.toLowerCase().includes(commandQuery))
+    ))
+  }, [commandTrigger?.type, commandQuery, localSkills])
+
+  const commandFiles = useMemo(() => {
+    if (commandTrigger?.type !== '@') return []
+    if (!commandQuery) return workspaceFiles
+    return workspaceFiles.filter(file => (
+      file.name.toLowerCase().includes(commandQuery)
+      || file.relativePath.toLowerCase().includes(commandQuery)
+    ))
+  }, [commandTrigger?.type, commandQuery, workspaceFiles])
+
+  // 触发类型或筛选词变更时重置键盘高亮项为首项
+  useEffect(() => {
+    setCommandActiveIndex(0)
+  }, [commandTrigger?.type, commandTrigger?.query])
+
+  /** 将选中的技能或文件在光标位置插入为行内 HTML 小块 */
+  const insertMentionChipAtTrigger = useCallback((
+    type: 'file' | 'skill',
+    data: { name: string; path?: string },
+  ) => {
+    const editor = editorRef.current
+    if (!editor) return
+
+    const chip = createMentionChipElement(type, data)
+    editor.focus()
+
+    const selection = window.getSelection()
+    let insertRange: Range | null = null
+    const expectedTriggerChar: '/' | '@' = type === 'skill' ? '/' : '@'
+    const saved = mentionRangeRef.current
+    mentionRangeRef.current = null
+
+    if (saved && saved.type === expectedTriggerChar && editor.contains(saved.textNode)) {
+      const nodeLength = saved.textNode.textContent?.length ?? 0
+      const safeStart = Math.max(0, Math.min(saved.startOffset, nodeLength))
+      const safeEnd = Math.max(safeStart, Math.min(saved.endOffset, nodeLength))
+      if (safeEnd > safeStart) {
+        saved.textNode.deleteData(safeStart, safeEnd - safeStart)
+      }
+      insertRange = document.createRange()
+      insertRange.setStart(saved.textNode, safeStart)
+      insertRange.collapse(true)
+    } else if (selection && selection.rangeCount > 0) {
+      const curRange = selection.getRangeAt(0)
+      if (editor.contains(curRange.commonAncestorContainer)) {
+        // 兜底检查当前光标前是否存在尚未清理的触发符及筛选词
+        if (curRange.collapsed && curRange.startContainer.nodeType === Node.TEXT_NODE) {
+          const textNode = curRange.startContainer as Text
+          const cursorOffset = curRange.startOffset
+          const beforeCursor = (textNode.textContent ?? '').slice(0, cursorOffset)
+          const match = /(?:^|[\s\u00A0\n,，、;；:：([{（【"'"])([/@])([^\s\u00A0\n/@]*)$/.exec(beforeCursor)
+          if (match && match[1] === expectedTriggerChar) {
+            const startOffset = cursorOffset - (match[2]?.length ?? 0) - 1
+            if (cursorOffset > startOffset) {
+              textNode.deleteData(startOffset, cursorOffset - startOffset)
+            }
+            insertRange = document.createRange()
+            insertRange.setStart(textNode, startOffset)
+            insertRange.collapse(true)
+          }
+        }
+        if (!insertRange) {
+          insertRange = curRange
+          insertRange.deleteContents()
+        }
+      }
+    }
+
+    if (!insertRange) {
+      insertRange = document.createRange()
+      insertRange.selectNodeContents(editor)
+      insertRange.collapse(false)
+    }
+
+    insertRange.insertNode(chip)
+    const spaceNode = document.createTextNode('\u00A0')
+    chip.after(spaceNode)
+
+    const nextRange = document.createRange()
+    nextRange.setStartAfter(spaceNode)
+    nextRange.collapse(true)
+    selection?.removeAllRanges()
+    selection?.addRange(nextRange)
+
+    setCommandTrigger(null)
+    syncEditorToState()
+  }, [syncEditorToState])
+
+  /** 从 `/` 弹出框选中技能：插入行内技能小块，并同步挂载到已加载技能列表 */
+  const handleSelectCommandSkill = useCallback((skill: LocalSkillItem) => {
+    insertMentionChipAtTrigger('skill', { name: skill.name })
+    if (!selectedSkillsList.includes(skill.name)) {
+      setSkills([...selectedSkillsList, skill.name].join(', '))
+    }
+  }, [insertMentionChipAtTrigger, selectedSkillsList])
+
+  /** 从 `@` 弹出框选中工作区文件：插入行内文件小块 */
+  const handleSelectCommandFile = useCallback((file: WorkspaceFileItem) => {
+    insertMentionChipAtTrigger('file', { name: file.name, path: file.relativePath })
+  }, [insertMentionChipAtTrigger])
+
+  /** 处理编辑器内点击事件（支持点击胶囊小块上的 × 按钮移除） */
+  const handleEditorClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement
+    if (target.dataset.action === 'remove' || target.classList.contains('chip-close')) {
+      const chip = target.closest('.mention-chip-inline')
+      if (chip) {
+        chip.remove()
+        syncEditorToState()
+        editorRef.current?.focus()
+      }
+      setCommandTrigger(null)
+      mentionRangeRef.current = null
+      return
+    }
+    if (!isComposingRef.current) {
+      detectTriggerFromSelection()
+    }
+  }, [detectTriggerFromSelection, syncEditorToState])
 
   const selectedConnectorsList = useMemo(() => {
     const parsed = connectors.split(',').map(c => c.trim()).filter(Boolean)
@@ -795,20 +1198,25 @@ export default function TaskComposer({
   }
 
   async function handleSubmit() {
-    const initialMessage = message.trim()
+    const initialMessage = (editorRef.current ? serializeEditorContent(editorRef.current) : message).trim()
     if (!initialMessage && attachedImages.length === 0 && attachments.length === 0) return
     if (!modelId) {
       Modal.warning({ centered: true, title: '请选择模型', content: '当前没有可用模型，请先添加或启用一个模型配置。' })
       setShowModelPopover(true)
       return
     }
+    // 合并底部技能栏与文本中通过 / 插入的行内技能小块
+    const mergedSkillIds = Array.from(new Set([
+      ...selectedSkillsList,
+      ...extractMentionedSkillNames(initialMessage),
+    ]))
     setBusy(true)
     try {
       if (onSend) {
         await onSend(initialMessage, {
           mode,
           modelId,
-          skillIds: selectedSkillsList,
+          skillIds: mergedSkillIds,
           connectorIds: selectedConnectorsList,
           permissionMode,
           expertIds: activeExpertId ? [activeExpertId] : [],
@@ -818,7 +1226,8 @@ export default function TaskComposer({
           attachments,
         })
       } else if (onCreate) {
-        const taskTitle = initialMessage.split('\n')[0]?.trim().slice(0, 50) || (attachedImages.length > 0 ? '图片分析任务' : attachments.length > 0 ? '文件分析任务' : '新任务')
+        const readableText = formatMentionTextForTitle(initialMessage)
+        const taskTitle = readableText.split('\n')[0]?.trim().slice(0, 50) || (attachedImages.length > 0 ? '图片分析任务' : attachments.length > 0 ? '文件分析任务' : '新任务')
         await onCreate(
           {
             title: taskTitle,
@@ -828,7 +1237,7 @@ export default function TaskComposer({
             additionalWorkspaceIds: [],
             permissionMode,
             connectorIds: selectedConnectorsList,
-            skillIds: selectedSkillsList,
+            skillIds: mergedSkillIds,
             expertIds: activeExpertId ? [activeExpertId] : [],
             activeExpertId,
             activeExpertTeamId,
@@ -844,6 +1253,12 @@ export default function TaskComposer({
       }
       lastEmittedDraftRef.current = null
       await onClearDraft?.()
+      mentionRangeRef.current = null
+      setCommandTrigger(null)
+      if (editorRef.current) {
+        editorRef.current.innerHTML = ''
+      }
+      lastSyncedSerializedRef.current = ''
       setMessage('')
       setAttachedImages([])
       setAttachments([])
@@ -874,12 +1289,62 @@ export default function TaskComposer({
     }
   }
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (isResponding) return
-    // 兼容中文输入法拼音确认（输入法打字选词时按 Enter 不触发发送，避免破坏正在合成的文字）
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    // 兼容中文输入法拼音确认（输入法打字选词时按 Enter 不触发发送或菜单确认，避免破坏正在合成的文字）
     if (e.nativeEvent.isComposing || e.keyCode === 229) {
       return
     }
+
+    // 弹出 `/` 技能或 `@` 文件菜单时优先处理上下选择、确认与 Esc 关闭
+    if (commandTrigger) {
+      const activeItemsCount = commandTrigger.type === '/' ? commandSkills.length : commandFiles.length
+      if (e.key === 'ArrowDown') {
+        e.preventDefault()
+        if (activeItemsCount > 0) {
+          setCommandActiveIndex(prev => (prev + 1) % activeItemsCount)
+        }
+        return
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault()
+        if (activeItemsCount > 0) {
+          setCommandActiveIndex(prev => (prev - 1 + activeItemsCount) % activeItemsCount)
+        }
+        return
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        mentionRangeRef.current = null
+        setCommandTrigger(null)
+        return
+      }
+      if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
+        if (activeItemsCount > 0) {
+          e.preventDefault()
+          const safeIndex = Math.min(commandActiveIndex, activeItemsCount - 1)
+          if (commandTrigger.type === '/') {
+            const selectedSkill = commandSkills[safeIndex]
+            if (selectedSkill) {
+              handleSelectCommandSkill(selectedSkill)
+            }
+          } else {
+            const selectedFile = commandFiles[safeIndex]
+            if (selectedFile) {
+              handleSelectCommandFile(selectedFile)
+            }
+          }
+          return
+        }
+        if (e.key === 'Enter') {
+          e.preventDefault()
+          mentionRangeRef.current = null
+          setCommandTrigger(null)
+          return
+        }
+      }
+    }
+
+    if (isResponding) return
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       void handleSubmit()
@@ -1050,51 +1515,6 @@ export default function TaskComposer({
         </div>
       )}
 
-      {/* Selected Skills Block */}
-      {selectedSkillsList.length > 0 && (
-        <div style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          gap: '6px',
-          padding: '8px 12px',
-          background: '#ffffff',
-          borderRadius: '8px',
-          border: '1px solid #f1f5f9'
-        }}>
-          <span style={{ fontSize: '11px', color: '#64748b', display: 'flex', alignItems: 'center', marginRight: '4px' }}>
-            已加载技能:
-          </span>
-          {selectedSkillsList.map(skillName => {
-            const skillItem = localSkills.find(s => s.name === skillName)
-            return (
-              <Tag
-                key={skillName}
-                title={skillItem?.description || skillName}
-                closable
-                onClose={() => {
-                  const updated = selectedSkillsList.filter(s => s !== skillName).join(', ')
-                  setSkills(updated)
-                }}
-                style={{
-                  background: '#f1f5f9',
-                  border: 'none',
-                  borderRadius: '4px',
-                  color: '#334155',
-                  fontSize: '11px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '4px',
-                  margin: 0
-                }}
-              >
-                <SkillIcon name={skillName} size={14} />
-                <span>{skillName}</span>
-              </Tag>
-            )
-          })}
-        </div>
-      )}
-
       {/* 已选图片缩略图预览列表，已通过 memo 组件隔离，打字时不会重复渲染或闪烁 */}
       <AttachedImageGallery images={attachedImages} onRemove={handleRemoveImage} />
 
@@ -1105,18 +1525,81 @@ export default function TaskComposer({
         onRemove={handleRemoveAttachment}
       />
 
-      {/* 主文本域输入栏，使用 task-composer-textarea 自定义类防止禁用时文字变黑和背景变灰 */}
-      <Input.TextArea
-        rows={5}
-        value={message}
-        disabled={busy}
-        onChange={event => setMessage(event.target.value)}
-        onKeyDown={handleKeyDown}
-        onPaste={handlePaste}
-        placeholder={onSend ? "描述后续步骤或要求 Agent 继续执行..." : "描述你的任务，例如:撰写一封周报邮件"}
-        variant="borderless"
-        className="task-composer-textarea"
-      />
+      {/* 主混排输入栏，包裹封装好的 CustomPopover 实现 `/` 选择技能与 `@` 引用工作区文件内联小块 */}
+      <CustomPopover
+        open={Boolean(commandTrigger)}
+        onOpenChange={(open: boolean) => {
+          if (!open) {
+            mentionRangeRef.current = null
+            setCommandTrigger(null)
+          }
+        }}
+        trigger="manual"
+        placement="topLeft"
+        width={360}
+        style={{ display: 'block', width: '100%' }}
+        contentStyle={{ padding: 0, overflow: 'hidden' }}
+        content={
+          commandTrigger ? (
+            <ComposerCommandMenu
+              triggerType={commandTrigger.type}
+              query={commandTrigger.query}
+              activeIndex={commandActiveIndex}
+              onActiveIndexChange={setCommandActiveIndex}
+              skills={commandSkills}
+              selectedSkillNames={selectedSkillsList}
+              onSelectSkill={handleSelectCommandSkill}
+              files={commandFiles}
+              filesLoading={workspaceFilesLoading}
+              hasWorkspace={Boolean(workspaceId)}
+              workspaceName={workspaceId ? currentWorkspaceName : undefined}
+              onSelectFile={handleSelectCommandFile}
+              onOpenWorkspacePicker={
+                !hideWorkspacePicker
+                  ? () => {
+                      mentionRangeRef.current = null
+                      setCommandTrigger(null)
+                      setShowWorkspacePicker(true)
+                    }
+                  : undefined
+              }
+            />
+          ) : null
+        }
+      >
+        <div
+          ref={editorRef}
+          className={`task-composer-editable${busy ? ' is-disabled' : ''}`}
+          contentEditable={!busy}
+          suppressContentEditableWarning
+          role="textbox"
+          aria-multiline="true"
+          data-placeholder={onSend ? '描述后续步骤，输入 / 选择技能，@ 引用工作区文件...' : '描述你的任务，输入 / 选择技能，@ 引用工作区文件'}
+          onInput={() => {
+            syncEditorToState()
+            if (!isComposingRef.current) {
+              detectTriggerFromSelection()
+            }
+          }}
+          onCompositionStart={() => {
+            isComposingRef.current = true
+          }}
+          onCompositionEnd={() => {
+            isComposingRef.current = false
+            syncEditorToState()
+            detectTriggerFromSelection()
+          }}
+          onClick={handleEditorClick}
+          onKeyUp={event => {
+            if (['ArrowUp', 'ArrowDown', 'Enter', 'Escape', 'Tab'].includes(event.key) || isComposingRef.current) {
+              return
+            }
+            detectTriggerFromSelection()
+          }}
+          onKeyDown={handleKeyDown}
+          onPaste={handleEditorPaste}
+        />
+      </CustomPopover>
 
       {/* Floating Option Pills & Actions Bar */}
       <div style={{

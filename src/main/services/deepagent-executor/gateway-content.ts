@@ -8,7 +8,7 @@ function isTaskTool(candidate: unknown): candidate is { name: string } {
 
 // 单专家模式从模型可见工具中移除 task，确保不会触发子 Agent 调度。
 export const hideTaskToolMiddleware = createMiddleware({
-  name: 'STclawHideTaskTool',
+  name: 'AnybuddyHideTaskTool',
   wrapModelCall(request, handler) {
     return handler({
       ...request,
@@ -105,7 +105,7 @@ export function normalizeGatewayImageContent(content: unknown, defaultFilename?:
 
 /** 在模型请求发出前统一适配多模态（图片/文件）Block，兼容 OpenAI / LiteLLM 格式规范 */
 export const normalizeGatewayImageMiddleware = createMiddleware({
-  name: 'STclawNormalizeGatewayImage',
+  name: 'AnybuddyNormalizeGatewayImage',
   wrapModelCall(request, handler) {
     // 建立工具调用与文件名称映射，方便为 ToolMessage 附件推导更有意义的文件名
     const toolCallFilenameMap = new Map<string, string>();

@@ -3,7 +3,7 @@ import { tool } from 'langchain';
 import { ChatOpenAI } from '@langchain/openai';
 import { createDeepAgent, LocalShellBackend, registerHarnessProfile } from 'deepagents/node';
 import { existsSync } from 'node:fs';
-import { readdir } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import type { AppService } from '../app-service.js';
@@ -29,7 +29,7 @@ import {
   isSameDrive,
   normalizeSandboxOutputPaths,
   sanitizeUnexportedHostPaths,
-  stripThinkingContent,
+  splitThinkingAndContent,
 } from './path-utils.js';
 import {
   captureLocalArtifactMetadataSnapshot,
@@ -60,13 +60,15 @@ import {
   isToolResultMessage,
   normalizeMessageContent,
   readChunkText,
+  readChunkThinking,
   readMessageId,
   readNamespaceSource,
   readToolCallChunks,
   readUpdateNodeNames,
 } from './message-stream.js';
+import { buildToolDisplayMeta } from './tool-display.js';
 
-// STclaw 只允许显式专家团成员作为子 Agent，禁用 DeepAgents 默认通用子 Agent。
+// Anybuddy 只允许显式专家团成员作为子 Agent，禁用 DeepAgents 默认通用子 Agent。
 registerHarnessProfile('openai', {
   generalPurposeSubagent: { enabled: false },
 });
@@ -82,6 +84,96 @@ function createAbortError() {
 function throwIfAborted(signal?: AbortSignal) {
   if (signal?.aborted) {
     throw createAbortError();
+  }
+}
+
+/** 匹配用户消息中的行内 Mention 标记：@[文件名](file:相对路径) 或 @[技能名](skill) */
+const USER_MENTION_PATTERN = /@\[([^\]\r\n]+)\]\\?\((file(?::[^\\)\r\n]*)?|skill)\\?\)/g;
+/** 允许作为视觉多模态图片自动读入的工作区图片 MIME 映射 */
+const MENTION_IMAGE_MIME_BY_EXT: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+};
+/** 自动读入工作区引用图片的单文件上限 (10 MB) */
+const MAX_MENTION_IMAGE_BYTES = 10 * 1024 * 1024;
+
+/**
+ * 解析用户消息中的 @[文件名](file:相对路径) 与 @[技能名](skill) 标记（仅在内存构造 LLM 输入时使用）
+ */
+function parseUserMessageMentions(content: string): {
+  normalizedText: string;
+  files: Array<{ name: string; relativePath: string }>;
+  skills: string[];
+} {
+  const source = content || '';
+  const pattern = new RegExp(USER_MENTION_PATTERN.source, 'g');
+  const fileMap = new Map<string, { name: string; relativePath: string }>();
+  const skillSet = new Set<string>();
+  let normalizedText = '';
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = pattern.exec(source)) !== null) {
+    normalizedText += source.slice(lastIndex, match.index);
+    const mentionName = match[1];
+    const mentionMeta = match[2];
+
+    if (mentionMeta === 'skill') {
+      skillSet.add(mentionName);
+      normalizedText += `技能 ${mentionName}`;
+    } else {
+      const rawPath = mentionMeta.startsWith('file:')
+        ? mentionMeta.slice('file:'.length)
+        : mentionName;
+      const relativePath = rawPath.replace(/\\/g, '/').replace(/^\/+/, '') || mentionName;
+      if (!fileMap.has(relativePath)) {
+        fileMap.set(relativePath, { name: mentionName, relativePath });
+      }
+      normalizedText += relativePath;
+    }
+
+    lastIndex = pattern.lastIndex;
+  }
+
+  normalizedText += source.slice(lastIndex);
+  return {
+    normalizedText,
+    files: Array.from(fileMap.values()),
+    skills: Array.from(skillSet),
+  };
+}
+
+/**
+ * 若工作区中被 @ 引用的文件是常见图片，安全读取其内容并转为 data URL 供视觉模型直接识别
+ */
+async function readMentionedWorkspaceImageDataUrl(rootDir: string, relativePath: string): Promise<string | null> {
+  const ext = path.extname(relativePath).toLowerCase().replace(/^\./, '');
+  const mimeType = MENTION_IMAGE_MIME_BY_EXT[ext];
+  if (!mimeType) {
+    return null;
+  }
+
+  try {
+    const normalizedRoot = path.resolve(rootDir);
+    const cleanedRel = relativePath.replace(/\\/g, '/').replace(/^\/+/, '');
+    const targetPath = path.resolve(normalizedRoot, cleanedRel);
+    const rel = path.relative(normalizedRoot, targetPath);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+      return null;
+    }
+
+    const fileStat = await stat(targetPath);
+    if (!fileStat.isFile() || fileStat.size > MAX_MENTION_IMAGE_BYTES) {
+      return null;
+    }
+
+    const buffer = await readFile(targetPath);
+    return `data:${mimeType};base64,${buffer.toString('base64')}`;
+  } catch {
+    return null;
   }
 }
 
@@ -250,12 +342,15 @@ export class DeepAgentExecutor implements AgentExecutor {
     const latestUserMessage = [...(taskContext?.messages ?? [])]
       .reverse()
       .find(message => message.role === 'user');
+    // 兜底提取最新用户消息中通过 / 嵌入的技能名，合并进本轮加载技能清单
+    const latestMentions = parseUserMessageMentions(latestUserMessage?.content ?? '');
+    const effectiveSkillIds = Array.from(new Set([...context.task.skillIds, ...latestMentions.skills]));
     // 仅在 Craft 执行模式下要求物理文件与视频落盘交付；Plan（规划）与 Ask（问答）模式严格免除物理交付校验
     const isExecutionCraftMode = context.task.mode === 'craft';
     const fileWriteRequired = isExecutionCraftMode && requiresFileWrite(latestUserMessage?.content, {
       messages: taskContext?.messages,
     });
-    const videoGenerationRequired = isExecutionCraftMode && requiresVideoGeneration(latestUserMessage?.content, context.task.skillIds);
+    const videoGenerationRequired = isExecutionCraftMode && requiresVideoGeneration(latestUserMessage?.content, effectiveSkillIds);
 
     const backendRootDir = primaryWorkspace?.path ?? process.cwd();
     const workspaceName = primaryWorkspace?.name ?? path.basename(path.resolve(backendRootDir));
@@ -314,7 +409,7 @@ export class DeepAgentExecutor implements AgentExecutor {
         '3. 产物文件默认直接保存在工作区根目录（如 /report.docx 或相对路径 report.docx），禁止传入 /workspace/...；除非用户明确要求指定子目录，否则无需专门创建 deliverables 等子文件夹。',
         '4. 用户要求修改、完善、继续编辑、改名或调整已有文件时，必须先用 ls 或 glob 确认唯一的原文件；内容修改应直接 edit_file 原路径，改名必须使用 mv 原路径 新路径，禁止复制后保留原文件。',
         '5. 若未找到原文件或匹配到多个候选文件，必须向用户澄清，不能自行新建替代文件；用户未明确要求修改已有文件时，应视为新建文件，不得删除或覆盖已有文件。',
-        '6. 发生改名或删除时，成功执行 mv/rm 后必须写入 /.stclaw-file-changes.json，格式为 {"changes":[{"type":"rename","sourcePath":"初稿.docx","targetPath":"终稿.docx"}]} 或 {"changes":[{"type":"delete","targetPath":"旧文件.docx"}]}；未提交该清单时应用不会删除宿主机文件。',
+        '6. 发生改名或删除时，成功执行 mv/rm 后必须写入 /.anybuddy-file-changes.json，格式为 {"changes":[{"type":"rename","sourcePath":"初稿.docx","targetPath":"终稿.docx"}]} 或 {"changes":[{"type":"delete","targetPath":"旧文件.docx"}]}；未提交该清单时应用不会删除宿主机文件。',
         `7. 工具调用使用 Docker 虚拟路径（如 /report.docx）或相对路径（如 report.docx）；在回复中说明产物时，仅需指出文件名或相对路径。严禁自行凭空断言文件已保存到宿主机绝对物理路径，应用在运行完成并成功回传后会自动为用户展示已同步的本地绝对路径。`,
       ].join('\n')
       : [
@@ -361,7 +456,7 @@ export class DeepAgentExecutor implements AgentExecutor {
       // 4. 解析并镜像同步需要的 Skill 目录
       const skillSources = await this.resolveSkillSources(
         context.run.id,
-        context.task.skillIds,
+        effectiveSkillIds,
         backendRootDir,
         isSandbox && isDockerSandboxBackend(backend) ? backend : undefined,
       );
@@ -391,7 +486,7 @@ export class DeepAgentExecutor implements AgentExecutor {
         '1. 严禁继续调用 grep、glob、read_file、execute、web_search 或任何其他工具尝试在系统中盲目搜索密钥、寻找替代脚本或循环重试。',
         '2. 必须立即终止所有后续工具调用，直接在 Markdown 回复中清楚告知用户具体缺少什么凭证/配置（如 MINIMAX_API_KEY），并指导用户如何补充。',
         '3. 提醒用户补充完成后直接在当前对话框中回复，你将为其继续执行任务。',
-        '4. 用户在后续对话中明确提供凭证值时，先单独执行 `stclaw-set-env 变量名 凭证值` 保存；该命令无输出，禁止读取、回显或写入凭证文件。保存后再执行技能命令。',
+        '4. 用户在后续对话中明确提供凭证值时，先单独执行 `anybuddy-set-env 变量名 凭证值` 保存；该命令无输出，禁止读取、回显或写入凭证文件。保存后再执行技能命令。',
         '5. 已保存的凭证会在后续 Docker 技能命令中自动加载；不得在工作区、生成文件、回复内容或日志中写入凭证。',
       ].join('\n');
 
@@ -455,32 +550,64 @@ export class DeepAgentExecutor implements AgentExecutor {
       });
 
       // 6. 准备 Agent 消息流输入；纠偏重试只扩展内存消息，不写入用户历史。
-      const baseMessages = (taskContext?.messages ?? []).map(message => {
-        const isUser = message.role === 'user'
-        const images = Array.isArray(message.metadata?.images) ? (message.metadata.images as string[]) : []
+      const baseMessages = await Promise.all((taskContext?.messages ?? []).map(async message => {
+        const isUser = message.role === 'user';
+        const existingImages = Array.isArray(message.metadata?.images) ? (message.metadata.images as string[]) : [];
         const attachments = Array.isArray(message.metadata?.attachments)
           ? (message.metadata.attachments as Array<{ name?: string; mimeType?: string; agentPath?: string }>)
-          : []
+          : [];
         const attachmentText = attachments.length > 0
           ? [
               '用户上传的附件（可通过文件工具读取；若为 PDF/Office 等二进制文档，请使用 Python/脚本提取内容）：',
               ...attachments.map(attachment => `- ${attachment.name || '未命名文件'}${attachment.mimeType ? ` (${attachment.mimeType})` : ''}: ${attachment.agentPath || '路径不可用'}`),
             ].join('\n')
-          : ''
+          : '';
 
-        // 当用户消息包含图片时，转为多模态 Content Block 格式
-        if (isUser && images.length > 0) {
-          const imageBlocks = images.map(url => ({
-            type: 'image_url',
-            image_url: { url },
-          }))
+        if (isUser) {
+          // 解析用户消息中的 @[文件名](file:相对路径) 与 @[技能名](skill)
+          const mentioned = parseUserMessageMentions(message.content || '');
+          const mentionedFilesText = mentioned.files.length > 0
+            ? [
+                '用户明确引用的当前工作区文件（请直接使用文件工具或脚本按以下路径读取）：',
+                ...mentioned.files.map(file => `- ${file.name}: /${file.relativePath}`),
+              ].join('\n')
+            : '';
+          const mentionedSkillsText = mentioned.skills.length > 0
+            ? `用户明确指定使用的技能：${mentioned.skills.join('、')}`
+            : '';
+
+          const mentionedImageUrls = mentioned.files.length > 0
+            ? (await Promise.all(
+                mentioned.files.map(file => readMentionedWorkspaceImageDataUrl(backendRootDir, file.relativePath)),
+              )).filter((item): item is string => Boolean(item))
+            : [];
+          const images = Array.from(new Set([...existingImages, ...mentionedImageUrls]));
+          const mergedText = [
+            mentioned.normalizedText,
+            mentionedFilesText,
+            mentionedSkillsText,
+            attachmentText,
+          ].filter(Boolean).join('\n\n');
+
+          // 当用户消息包含图片（含 @ 引用的图片）时，转为多模态 Content Block 格式
+          if (images.length > 0) {
+            const imageBlocks = images.map(url => ({
+              type: 'image_url',
+              image_url: { url },
+            }));
+            return {
+              role: 'user',
+              content: [
+                { type: 'text', text: mergedText || '请分析以下发送的图片。' },
+                ...imageBlocks,
+              ],
+            };
+          }
+
           return {
             role: 'user',
-            content: [
-              { type: 'text', text: [message.content || '请分析以下发送的图片。', attachmentText].filter(Boolean).join('\n\n') },
-              ...imageBlocks,
-            ],
-          }
+            content: mergedText,
+          };
         }
 
         return {
@@ -488,12 +615,15 @@ export class DeepAgentExecutor implements AgentExecutor {
           content: message.role === 'tool'
             ? `Tool result:\n${message.content}`
             : [message.content, attachmentText].filter(Boolean).join('\n\n'),
-        }
-      })
+        };
+      }));
 
       // 临时映射与状态存储变量
       const rawAccumulatedMessagesMap = new Map<string, string>();
       const accumulatedMessagesMap = new Map<string, string>();
+      const rawReasoningByMsgId = new Map<string, string>();
+      const accumulatedThinkingMap = new Map<string, string>();
+      const thinkingStatusByMsgId = new Map<string, 'thinking' | 'done'>();
       // 保留每个流式段的来源，以便运行结束后把已展示内容转为历史消息。
       const streamedMessageMetadataById = new Map<string, {
         namespace: string;
@@ -502,6 +632,7 @@ export class DeepAgentExecutor implements AgentExecutor {
       }>();
       const toolCallArgsMap = new Map<string, string>();
       const toolCallNameMap = new Map<string, string>();
+      const toolCallDisplayMetaMap = new Map<string, { args?: Record<string, unknown> }>();
       // 防止同一工具调用以分块和完整消息两种格式重复上报。
       const reportedToolCallIds = new Set<string>();
       // 工具参数会跨多个 chunk 到达；key 必须包含 index，避免并行 task 调用互相覆盖。
@@ -663,12 +794,34 @@ export class DeepAgentExecutor implements AgentExecutor {
                     continue;
                   }
 
+                  // 若当前来源存在正在思考的流式段，发起工具调用前将其标记为已思考完成，触发前端自动折叠
+                  for (const [activeMsgId, status] of thinkingStatusByMsgId.entries()) {
+                    const activeMeta = streamedMessageMetadataById.get(activeMsgId);
+                    if (status === 'thinking' && activeMeta?.namespace === source) {
+                      thinkingStatusByMsgId.set(activeMsgId, 'done');
+                      const activeContent = accumulatedMessagesMap.get(activeMsgId) ?? '';
+                      const activeThinking = accumulatedThinkingMap.get(activeMsgId) ?? '';
+                      await this.appService.upsertAgentMessageEvent(context.run.id, `msg-${activeMsgId}`, activeContent, {
+                        ...streamingPayloadPatch,
+                        namespace: source,
+                        subagentName: activeMeta.subagentName,
+                        ...(activeThinking ? { thinking: activeThinking, thinkingStatus: 'done' } : {}),
+                      });
+                    }
+                  }
+
+                  const normalizedArgs = isSandbox && isDockerSandboxBackend(backend)
+                    ? normalizeSandboxToolArguments(parsedArgs, backend)
+                    : parsedArgs;
+                  const displayMeta = buildToolDisplayMeta(toolName, normalizedArgs, 'calling');
+                  toolCallDisplayMetaMap.set(toolCallId, { args: normalizedArgs });
+
                   // 触发工具调用运行时事件
                   await this.appService.appendRuntimeEvent(context.run.id, 'tool_called', {
                     toolName,
-                    arguments: isSandbox && isDockerSandboxBackend(backend)
-                      ? normalizeSandboxToolArguments(parsedArgs, backend)
-                      : parsedArgs,
+                    arguments: normalizedArgs,
+                    icon: displayMeta.icon,
+                    display_title: displayMeta.display_title,
                     runtimeEngine: 'deepagents',
                     namespace: source,
                     subagentName: currentSubagentName,
@@ -691,10 +844,16 @@ export class DeepAgentExecutor implements AgentExecutor {
               const content = typeof message.text === 'string'
                 ? message.text
                 : normalizeMessageContent(message.content) ?? '';
+              const cachedToolCall = message.tool_call_id
+                ? toolCallDisplayMetaMap.get(message.tool_call_id)
+                : undefined;
+              const displayMeta = buildToolDisplayMeta(toolName, cachedToolCall?.args, 'completed');
               await this.appService.appendRuntimeEvent(context.run.id, 'tool_result', {
                 toolName,
                 result: { text: content },
                 summary: content,
+                icon: displayMeta.icon,
+                display_title: displayMeta.display_title,
                 runtimeEngine: 'deepagents',
                 namespace: source,
                 subagentName: currentSubagentName,
@@ -720,26 +879,42 @@ export class DeepAgentExecutor implements AgentExecutor {
               streamSegmentBySource.set(source, (streamSegmentBySource.get(source) ?? 0) + 1);
             }
 
-            // 7.3 处理助手流式文本 Token 输出
+            // 7.3 处理助手流式文本与思考过程输出
             const tokenText = readChunkText(message);
-            if (tokenText && !isToolResultMessage(message)) {
+            const thinkingDelta = readChunkThinking(message);
+            if ((tokenText || thinkingDelta) && !isToolResultMessage(message)) {
               const chunkMessageId = readMessageId(message);
               const streamSegment = streamSegmentBySource.get(source) ?? 0;
               const msgId = chunkMessageId
                 ? `chunk-${chunkMessageId}`
                 : `stream-${source}-${streamSegment}`;
+              if (thinkingDelta) {
+                rawReasoningByMsgId.set(msgId, `${rawReasoningByMsgId.get(msgId) ?? ''}${thinkingDelta}`);
+              }
               const nextRawText = `${rawAccumulatedMessagesMap.get(msgId) ?? ''}${tokenText}`;
               rawAccumulatedMessagesMap.set(msgId, nextRawText);
               const containerRoot = isSandbox && isDockerSandboxBackend(backend)
                 ? backend.getContainerWorkspaceRoot()
                 : undefined;
+              const { thinking: inlineThinking, content: visibleRawText, isThinkingOpen } = splitThinkingAndContent(nextRawText);
+              const rawReasoning = rawReasoningByMsgId.get(msgId) ?? '';
+              const combinedThinking = [rawReasoning.trim(), inlineThinking].filter(Boolean).join('\n\n').trim();
               // 无论沙箱还是本地工作区，均将输出中的虚拟路径及 deliverables/... 相对路径实时转换为宿主机真实绝对路径
               const nextText = normalizeSandboxOutputPaths(
-                stripThinkingContent(nextRawText),
+                visibleRawText,
                 backendRootDir,
                 containerRoot,
               );
               accumulatedMessagesMap.set(msgId, nextText);
+              if (combinedThinking) {
+                accumulatedThinkingMap.set(msgId, combinedThinking);
+              }
+              const thinkingStatus: 'thinking' | 'done' | undefined = combinedThinking
+                ? (isThinkingOpen || (thinkingDelta.length > 0 && nextText.trim().length === 0) ? 'thinking' : 'done')
+                : undefined;
+              if (thinkingStatus) {
+                thinkingStatusByMsgId.set(msgId, thinkingStatus);
+              }
               const previousStreamMetadata = streamedMessageMetadataById.get(msgId);
               streamedMessageMetadataById.set(msgId, {
                 namespace: source,
@@ -754,11 +929,12 @@ export class DeepAgentExecutor implements AgentExecutor {
                   mainAssistantMessageId = msgId;
                 }
               }
-              // 实时更新 Agent 消息事件到 AppService
+              // 实时更新 Agent 消息事件到 AppService（附带思考文本及思考状态）
               await this.appService.upsertAgentMessageEvent(context.run.id, `msg-${msgId}`, nextText, {
                 ...streamingPayloadPatch,
                 namespace: source,
                 subagentName: currentSubagentName,
+                ...(combinedThinking ? { thinking: combinedThinking, thinkingStatus } : {}),
               });
             }
           }
@@ -939,6 +1115,7 @@ export class DeepAgentExecutor implements AgentExecutor {
         .map(([messageId, messageContent]) => {
           const streamMetadata = streamedMessageMetadataById.get(messageId);
           const normalizedContent = normalizeSandboxOutputPaths(messageContent, backendRootDir, containerWorkspaceRoot);
+          const segmentThinking = accumulatedThinkingMap.get(messageId);
           return {
             content: normalizedContent,
             createdAt: streamMetadata?.createdAt ?? new Date().toISOString(),
@@ -951,15 +1128,18 @@ export class DeepAgentExecutor implements AgentExecutor {
               streamEventId: `msg-${messageId}`,
               streaming: false,
               final: false,
+              ...(segmentThinking ? { thinking: segmentThinking, thinkingStatus: 'done' as const } : {}),
             },
           };
         });
 
+      const finalThinking = finalStreamMessageId ? accumulatedThinkingMap.get(finalStreamMessageId) : undefined;
       const finalMetadata = {
         ...assistantMetadata,
         runtimeEngine: 'deepagents',
         final: true,
         ...(finalStreamMessageId ? { streamEventId: `msg-${finalStreamMessageId}` } : {}),
+        ...(finalThinking ? { thinking: finalThinking, thinkingStatus: 'done' as const } : {}),
       };
 
       // 8.3 追加产物路径展示与路径安全清理
@@ -1078,9 +1258,9 @@ export class DeepAgentExecutor implements AgentExecutor {
   }
 
   /**
-   * 将 STclaw 的 ToolDefinition 转换为 DeepAgent / LangChain 的 tool
+   * 将 Anybuddy 的 ToolDefinition 转换为 DeepAgent / LangChain 的 tool
    * 
-   * @param toolDefinition STclaw 工具定义
+   * @param toolDefinition Anybuddy 工具定义
    * @param context 工具执行上下文
    */
   private toDeepAgentTool(toolDefinition: ToolDefinition, context: ExecuteAgentParams['toolExecutionContext']) {
@@ -1140,7 +1320,7 @@ export class DeepAgentExecutor implements AgentExecutor {
     let uniqueSkillIds = Array.from(new Set(skillIds.filter(Boolean)));
     const skillsRoot = getGlobalSkillsRoot();
 
-    // 如果前端未选择任何技能，自动扫描系统全局技能目录 ~/.stclaw/skills 下所有包含 SKILL.md 的有效技能
+    // 如果前端未选择任何技能，自动扫描全局技能目录下所有包含 SKILL.md 的有效技能并按名称排序传入
     if (uniqueSkillIds.length === 0 && existsSync(skillsRoot)) {
       try {
         const entries = await readdir(skillsRoot, { withFileTypes: true });
@@ -1153,7 +1333,7 @@ export class DeepAgentExecutor implements AgentExecutor {
             }
           }
         }
-        uniqueSkillIds = autoScannedSkillIds;
+        uniqueSkillIds = autoScannedSkillIds.sort((a, b) => a.localeCompare(b));
         console.debug('[DeepAgentSkills] 自动扫描并装载全局技能列表:', uniqueSkillIds);
       } catch (error) {
         console.debug('[DeepAgentSkills] 自动扫描全局技能目录失败:', error);

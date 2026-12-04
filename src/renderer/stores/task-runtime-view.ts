@@ -35,6 +35,10 @@ export type StreamingEntry = {
   runId: string
   taskId: string
   content: string
+  /** 模型流式思考内容 */
+  thinking?: string
+  /** 当前思考流状态：thinking 思考中 / done 已思考完成 */
+  thinkingStatus?: 'thinking' | 'done'
   createdAt: string
 }
 
@@ -47,6 +51,8 @@ export function getStreamingEntriesForTask(
   agentRuns: AgentRun[],
   taskId?: string,
   streamingCreatedAtByMessageId: Record<string, string> = {},
+  streamingThinkingByMessageId: Record<string, string> = {},
+  streamingThinkingStatusByMessageId: Record<string, 'thinking' | 'done'> = {},
 ): StreamingEntry[] {
   if (!taskId) {
     return []
@@ -61,12 +67,16 @@ export function getStreamingEntriesForTask(
   for (const [runId, run] of runsById) {
     for (const id of streamingMessageIdsByRun[runId] ?? []) {
       const content = streamingContentByMessageId[id]
-      if (content !== undefined) {
+      const thinking = streamingThinkingByMessageId[id]
+      const thinkingStatus = streamingThinkingStatusByMessageId[id]
+      if (content !== undefined || thinking !== undefined) {
         entries.push({
           id,
           runId,
           taskId,
-          content,
+          content: content ?? '',
+          ...(thinking !== undefined ? { thinking } : {}),
+          ...(thinkingStatus !== undefined ? { thinkingStatus } : {}),
           createdAt: streamingCreatedAtByMessageId[id] ?? run?.createdAt ?? '',
         })
       }

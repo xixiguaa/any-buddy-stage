@@ -25,6 +25,7 @@ import type {
   WorkspaceSummary,
   UpdateTaskInput,
   WorkspaceArtifact,
+  WorkspaceFileItem,
   LocalSkillItem,
 } from './types.js'
 
@@ -57,6 +58,7 @@ export type {
   Workspace,
   WorkspaceSummary,
   WorkspaceArtifact,
+  WorkspaceFileItem,
 } from './types.js'
 
 export const IPC_CHANNELS = {
@@ -87,6 +89,7 @@ export const IPC_CHANNELS = {
   workspacesListTasks: 'workspace:list-tasks',
   workspacesSetDefault: 'workspace:set-default',
   workspacesScanArtifacts: 'workspace:scan-artifacts',
+  workspacesListFiles: 'workspace:list-files',
   workspacesReadFile: 'workspace:read-file',
   settingsGet: 'settings:get',
   settingsUpdate: 'settings:update',
@@ -115,7 +118,7 @@ export const IPC_CHANNELS = {
   configImportSkill: 'config:import-skill',
 } as const
 
-export type StclawApi = {
+export type AnybuddyApi = {
   task: {
     list(filter?: TaskFilter): Promise<IpcResult<TaskSummary[]>>
     get(taskId: string): Promise<IpcResult<Task | null>>
@@ -152,6 +155,8 @@ export type StclawApi = {
     listTasks(workspaceId: string, filter?: TaskFilter): Promise<IpcResult<TaskSummary[]>>
     setDefault(workspaceId: string): Promise<IpcResult<AppSettings>>
     scanArtifacts(taskId: string): Promise<IpcResult<WorkspaceArtifact[]>>
+    /** 列出指定工作区目录下的文件列表（供 @ 文件引用选择） */
+    listFiles(workspaceId: string): Promise<IpcResult<WorkspaceFileItem[]>>
     readFile(absolutePath: string, encoding?: 'utf8' | 'base64'): Promise<IpcResult<string>>
   }
   settings: {
@@ -192,13 +197,10 @@ export type StclawApi = {
 }
 
 /* 兼容性类型别名 */
-export type CulclawApi = StclawApi
-export type AnybuddyApi = StclawApi
+export type CulclawApi = AnybuddyApi
 
 declare global {
   interface Window {
-    stclaw?: StclawApi
-    stclawApi?: StclawApi
     culclaw?: CulclawApi
     anybuddy?: AnybuddyApi
     culclawApi?: CulclawApi

@@ -15,10 +15,11 @@ import type {
   WorkspaceArtifact,
   TaskAttachment,
 } from '../../../shared/types.js'
-import { createStclawClients } from '../../api/clients.js'
+import { createAnybuddyClients } from '../../api/clients.js'
 import { rendererApi } from '../../api/bridge.js'
 import { useAppStore } from '../../stores/app-store.js'
-import { getPlanApprovalText, isPlanApproval } from './task-detail-utils.js'
+import type { ClarificationAnswer } from '../../../shared/types.js'
+import { getPlanApprovalText, isPlanApproval, isUserClarificationApproval } from './task-detail-utils.js'
 
 /**
  * TaskDetailContext 值的契约接口
@@ -48,6 +49,8 @@ export interface TaskDetailContextValue {
   pendingPlanApprovals: HumanApproval[]
   activePlanApproval?: HumanApproval
   isPlanApprovalModalOpen: boolean
+  pendingClarifications: HumanApproval[]
+  activeClarification?: HumanApproval
   pendingInterrupts: HumanApproval[]
   pendingApprovalCount: number
   isAgentWorking: boolean
@@ -95,6 +98,8 @@ export interface TaskDetailContextValue {
   handleApprovePlanWithFeedback: (approvalId: string) => Promise<void>
   handleRejectPlanWithFeedback: (approvalId: string) => Promise<void>
   reopenPlanApprovalModal: (approvalId?: string) => void
+  handleSubmitClarification: (approvalId: string, answers: ClarificationAnswer[]) => Promise<void>
+  handleSkipClarification: (approvalId: string) => Promise<void>
 }
 
 const TaskDetailContext = createContext<TaskDetailContextValue | null>(null)
@@ -209,6 +214,19 @@ export function TaskDetailProvider({ children }: { children: ReactNode }) {
   const activePlanApproval = pendingPlanApprovals[0]
   const isPlanApprovalModalOpen = Boolean(activePlanApproval && closedPlanApprovalId !== activePlanApproval.id)
 
+  // 过滤待用户补充信息的反问澄清请求（仅保留未结束运行的待确认请求）
+  const pendingClarifications = useMemo(() => {
+    const runStatusById = new Map(agentRuns.map((run) => [run.id, run.status]))
+    return taskApprovals.filter((appr) => {
+      if (appr.decision !== 'pending' || !isUserClarificationApproval(appr)) {
+        return false
+      }
+      const runStatus = runStatusById.get(appr.runId)
+      return !runStatus || !['completed', 'failed', 'cancelled', 'archived'].includes(runStatus)
+    })
+  }, [agentRuns, taskApprovals])
+  const activeClarification = pendingClarifications[0]
+
   // 当产生新一轮 Agent Run 时，自动重置已关闭的弹窗标记，确保新方案弹窗能正常弹出
   const previousRunIdRef = useRef<string | undefined>(undefined)
   useEffect(() => {
@@ -219,10 +237,10 @@ export function TaskDetailProvider({ children }: { children: ReactNode }) {
   }, [currentRun?.id])
 
   const pendingInterrupts = useMemo(
-    () => taskApprovals.filter((appr) => appr.decision === 'pending' && !isPlanApproval(appr)),
+    () => taskApprovals.filter((appr) => appr.decision === 'pending' && !isPlanApproval(appr) && !isUserClarificationApproval(appr)),
     [taskApprovals]
   )
-  const pendingApprovalCount = pendingPlanApprovals.length + pendingInterrupts.length
+  const pendingApprovalCount = pendingPlanApprovals.length + pendingClarifications.length + pendingInterrupts.length
 
   const isAgentWorking = useMemo(() => {
     return Boolean(currentRun && ['queued', 'running', 'planning'].includes(currentRun.status))
@@ -238,8 +256,8 @@ export function TaskDetailProvider({ children }: { children: ReactNode }) {
       okType: 'danger',
       cancelText: '取消',
       onOk: async () => {
-        // 使用 STclaw API 清除运行记录
-        const clients = createStclawClients(rendererApi)
+        // 使用 Anybuddy API 清除运行记录
+        const clients = createAnybuddyClients(rendererApi)
         const result = await clients.agentRun.clearByTask(taskId ?? '')
         if (result.ok) {
           await selectTask(taskId ?? '')
@@ -267,8 +285,8 @@ export function TaskDetailProvider({ children }: { children: ReactNode }) {
   const handleSwitchExpert = async (expert: ExpertPreset) => {
     if (!taskId) return
     if (expert.id === task?.activeExpertId) return
-    // 使用 STclaw API 切换 Expert
-    const clients = createStclawClients(rendererApi)
+    // 使用 Anybuddy API 切换 Expert
+    const clients = createAnybuddyClients(rendererApi)
     const updateResult = await clients.task.update(taskId, {
       activeExpertId: expert.id,
       expertIds: task?.expertIds.includes(expert.id) ? task.expertIds : [...(task?.expertIds ?? []), expert.id],
@@ -293,8 +311,8 @@ export function TaskDetailProvider({ children }: { children: ReactNode }) {
 
   const handleApprovePlan = async (approvalId: string) => {
     if (!taskId) return
-    // 使用 STclaw API 审批 Execution Plan
-    const clients = createStclawClients(rendererApi)
+    // 使用 Anybuddy API 审批 Execution Plan
+    const clients = createAnybuddyClients(rendererApi)
     const approval = taskApprovals.find((item) => item.id === approvalId)
     const approvedPlan = approval ? getPlanApprovalText(approval) : ''
     const approvalResult = await clients.agentRun.approve(approvalId, 'approved')
@@ -448,6 +466,34 @@ export function TaskDetailProvider({ children }: { children: ReactNode }) {
     setClosedPlanApprovalId(null)
   }, [])
 
+  // 提交用户在反问弹窗中选择与填写的补充信息
+  const handleSubmitClarification = useCallback(async (approvalId: string, answers: ClarificationAnswer[]) => {
+    const clients = createAnybuddyClients(rendererApi)
+    const result = await clients.agentRun.approve(approvalId, 'approved', { answers })
+    if (!result.ok) {
+      Modal.error({
+        centered: true,
+        title: '提交补充信息失败',
+        content: result.error.message,
+      })
+      throw new Error(result.error.message)
+    }
+  }, [])
+
+  // 跳过补充信息，交由模型基于合理假设继续回答
+  const handleSkipClarification = useCallback(async (approvalId: string) => {
+    const clients = createAnybuddyClients(rendererApi)
+    const result = await clients.agentRun.approve(approvalId, 'rejected', { skipped: true })
+    if (!result.ok) {
+      Modal.error({
+        centered: true,
+        title: '跳过失败',
+        content: result.error.message,
+      })
+      throw new Error(result.error.message)
+    }
+  }, [])
+
   const value: TaskDetailContextValue = useMemo(() => ({
     taskId,
     selectedTaskId,
@@ -472,6 +518,8 @@ export function TaskDetailProvider({ children }: { children: ReactNode }) {
     pendingPlanApprovals,
     activePlanApproval,
     isPlanApprovalModalOpen,
+    pendingClarifications,
+    activeClarification,
     pendingInterrupts,
     pendingApprovalCount,
     isAgentWorking,
@@ -514,6 +562,8 @@ export function TaskDetailProvider({ children }: { children: ReactNode }) {
     handleApprovePlanWithFeedback,
     handleRejectPlanWithFeedback,
     reopenPlanApprovalModal,
+    handleSubmitClarification,
+    handleSkipClarification,
   }), [
     taskId,
     selectedTaskId,
@@ -537,6 +587,8 @@ export function TaskDetailProvider({ children }: { children: ReactNode }) {
     pendingPlanApprovals,
     activePlanApproval,
     isPlanApprovalModalOpen,
+    pendingClarifications,
+    activeClarification,
     pendingInterrupts,
     pendingApprovalCount,
     isAgentWorking,
@@ -568,6 +620,8 @@ export function TaskDetailProvider({ children }: { children: ReactNode }) {
     handleApprovePlanWithFeedback,
     handleRejectPlanWithFeedback,
     reopenPlanApprovalModal,
+    handleSubmitClarification,
+    handleSkipClarification,
   ])
 
   return <TaskDetailContext.Provider value={value}>{children}</TaskDetailContext.Provider>

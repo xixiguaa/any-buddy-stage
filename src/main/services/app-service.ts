@@ -7,6 +7,8 @@ import { copyFile, readFile, rm, stat, writeFile, mkdir } from 'node:fs/promises
 import path, { join } from 'node:path'
 import os from 'node:os'
 import { AppEventBus } from '../runtime/event-bus.js'
+import { logProcessError } from '../runtime/error-logger.js'
+import { formatUserFriendlyError } from '../runtime/user-friendly-error.js'
 import { AppStateRepository } from '../repositories/app-state-repository.js'
 import { createDefaultState } from '../state/default-state.js'
 import { DEFAULT_EXPERTS, DEFAULT_EXPERT_TEAMS } from '../../renderer/data/experts.js'
@@ -50,7 +52,7 @@ const activeTaskStatuses: Task['status'][] = ['queued', 'running', 'paused', 'wa
 const terminalRunStatuses: AgentRun['status'][] = ['completed', 'failed', 'cancelled']
 
 /** 用户附件在任务工作区内的隐藏暂存目录，Agent 通过虚拟路径读取。 */
-export const TASK_ATTACHMENT_DIRECTORY = '.stclaw-inputs'
+export const TASK_ATTACHMENT_DIRECTORY = '.anybuddy-inputs'
 /** 附件单文件大小上限，避免误选超大媒体文件拖垮消息与沙箱同步。 */
 const MAX_TASK_ATTACHMENT_SIZE = 50 * 1024 * 1024
 
@@ -96,8 +98,8 @@ function isTerminalRunStatus(status: AgentRun['status']) {
   return terminalRunStatuses.includes(status)
 }
 
-/** 获取系统用户目录下默认工作区根目录路径 (~/STclaw) */
-function getSTclawRootDir(): string {
+/** 获取系统用户目录下默认工作区根目录路径 (~/Anybuddy) */
+function getAnybuddyRootDir(): string {
   return join(os.homedir(), WORKSPACE_DIR_NAME)
 }
 
@@ -179,7 +181,7 @@ function taskPermissionToWorkspaceAccess(permissionMode: Task['permissionMode'])
  * 1. 负责整合持久化仓储 (`AppStateRepository`) 与内存缓存数据 (`AppState`)。
  * 2. 负责 Task、Workspace、Message、Draft、Expert、AgentRun、AgentEvent、HumanApproval 领域的 CRUD。
  * 3. 负责向应用事件总线 (`AppEventBus`) 实时广播增量 Patch 与快照补丁，维持渲染进程 UI 状态同步。
- * 4. 负责镜像是将模型与 MCP 配置导出同步至本地隐藏配置文件 (`~/.stclaw/models.json` / `mcp.json`)。
+ * 4. 负责镜像是将模型与 MCP 配置导出同步至本地隐藏配置文件 (`~/.anybuddy/models.json` / `mcp.json`)。
  */
 export class AppService {
   /** 模型配置解析服务（用于根据模式和 API Key 实例化 ChatOpenAI 进行意图分析与生成标题） */
@@ -200,7 +202,7 @@ export class AppService {
   ) { }
 
   /**
-   * 初始化应用服务：从数据库加载状态、初始化默认专家、从本地配置文件水合模型/MCP配置、同步扫描 STclaw 工作区目录，并清理上次未正常关机残留卡住的活跃运行。
+   * 初始化应用服务：从数据库加载状态、初始化默认专家、从本地配置文件水合模型/MCP配置、同步扫描 Anybuddy 工作区目录，并清理上次未正常关机残留卡住的活跃运行。
    */
   async init() {
     this.state = await this.repository.load(createDefaultState())
@@ -213,7 +215,7 @@ export class AppService {
     await this.ensureDefaultExperts()
     await this.ensureDefaultExpertTeams()
     await this.hydrateConfigStateFromFiles()
-    await this.syncSTclawWorkspaces()
+    await this.syncAnybuddyWorkspaces()
 
     if (workspaceNamesChanged) {
       await this.persist()
@@ -277,7 +279,7 @@ export class AppService {
   }
 
   /**
-   * 自动恢复并更新应用内置技能包至 ~/.stclaw/skills
+   * 自动恢复并更新应用内置技能包至 ~/.anybuddy/skills
    * 若配置目录下已有同名技能，直接将其覆盖掉，确保为最新版本
    */
   private async ensureDefaultSkills() {
@@ -316,21 +318,21 @@ export class AppService {
   }
 
   /**
-   * 自动扫描并水合用户目录 STclaw 文件夹下的已存在工作区子目录
+   * 自动扫描并水合用户目录 Anybuddy 文件夹下的已存在工作区子目录
    */
-  private async syncSTclawWorkspaces() {
+  private async syncAnybuddyWorkspaces() {
     if (!this.state) return
-    const stclawRootDir = getSTclawRootDir()
-    if (!existsSync(stclawRootDir)) return
+    const anybuddyRootDir = getAnybuddyRootDir()
+    if (!existsSync(anybuddyRootDir)) return
 
     try {
-      const entries = readdirSync(stclawRootDir, { withFileTypes: true })
+      const entries = readdirSync(anybuddyRootDir, { withFileTypes: true })
       const existingPaths = new Set(this.state.workspaces.map(w => w.path))
       let hasNew = false
 
       for (const entry of entries) {
         if (entry.isDirectory()) {
-          const workspacePath = join(stclawRootDir, entry.name)
+          const workspacePath = join(anybuddyRootDir, entry.name)
           if (!existingPaths.has(workspacePath)) {
             const now = nowIso()
             const newWorkspace: Workspace = {
@@ -354,7 +356,7 @@ export class AppService {
         await this.persist()
       }
     } catch (error) {
-      console.warn('[AppService] 扫描 STclaw 工作区目录失败:', error)
+      console.warn('[AppService] 扫描 Anybuddy 工作区目录失败:', error)
     }
   }
 
@@ -515,17 +517,17 @@ export class AppService {
     return fn(this.snapshot)
   }
 
-  /** 获取全局本地配置目录路径 (`~/.stclaw`) */
+  /** 获取全局本地配置目录路径 (`~/.anybuddy`) */
   private getConfigDir() {
     return join(os.homedir(), CONFIG_DIR_NAME)
   }
 
-  /** 获取模型配置文件路径 (`~/.stclaw/models.json`) */
+  /** 获取模型配置文件路径 (`~/.anybuddy/models.json`) */
   private getModelsConfigFile() {
     return join(this.getConfigDir(), 'models.json')
   }
 
-  /** 获取 MCP 配置文件路径 (`~/.stclaw/mcp.json`) */
+  /** 获取 MCP 配置文件路径 (`~/.anybuddy/mcp.json`) */
   private getMcpConfigFile() {
     return join(this.getConfigDir(), 'mcp.json')
   }
@@ -548,7 +550,7 @@ export class AppService {
     }
   }
 
-  /** 将内存中的模型与 MCP 配置同步镜像写入本地隐藏文件 (`~/.stclaw/`) */
+  /** 将内存中的模型与 MCP 配置同步镜像写入本地隐藏文件 (`~/.anybuddy/`) */
   private async syncConfigFilesFromState() {
     this.snapshot.modelConfigs = sanitizeModelConfigs(this.snapshot.modelConfigs)
     await this.ensureConfigDir()
@@ -734,7 +736,7 @@ export class AppService {
 
   /**
    * 创建新任务，同时绑定主工作区和可选的附加工作区。
-   * 若未指定工作区，则自动在用户目录 STclaw 文件夹下创建 "年-月-日 时-分秒" 格式的工作区并绑定。
+   * 若未指定工作区，则自动在用户目录 Anybuddy 文件夹下创建 "年-月-日 时-分秒" 格式的工作区并绑定。
    */
   async createTask(input: CreateTaskInput): Promise<Task> {
     const task = await this.mutate(state => {
@@ -743,13 +745,13 @@ export class AppService {
 
       let primaryWorkspaceId = input.workspaceId?.trim() ? input.workspaceId : undefined
 
-      // 若未指定工作区，自动在用户目录 STclaw 文件夹下创建新工作区（格式：年-月-日 时-分秒）
+      // 若未指定工作区，自动在用户目录 Anybuddy 文件夹下创建新工作区（格式：年-月-日 时-分秒）
       if (!primaryWorkspaceId) {
         const date = new Date()
         const pad = (n: number) => String(n).padStart(2, '0')
         const folderName = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}-${pad(date.getMinutes())}-${pad(date.getSeconds())}`
-        const stclawRootDir = getSTclawRootDir()
-        const workspacePath = join(stclawRootDir, folderName)
+        const anybuddyRootDir = getAnybuddyRootDir()
+        const workspacePath = join(anybuddyRootDir, folderName)
 
         if (!existsSync(workspacePath)) {
           mkdirSync(workspacePath, { recursive: true })
@@ -2033,6 +2035,9 @@ ${initialPrompt.slice(0, 1000)}
    * 运行时失败统一走这里，确保错误能同步到事件流和任务状态。
    */
   async failRuntimeRun(runId: string, error: unknown): Promise<void> {
+    // 保留完整原始错误及堆栈到控制台日志，便于问题排查
+    logProcessError({ scope: 'agent-runtime', detail: { runId } }, error)
+    const friendlyMessage = formatUserFriendlyError(error, '任务执行失败，请稍后重试。')
     let taskId = ''
     let failedRun: AgentRun | null = null
     let failedTask: Task | null = null
@@ -2060,7 +2065,7 @@ ${initialPrompt.slice(0, 1000)}
         failedTask = { ...task }
       }
       failedEvent = this.createAgentEvent(run, 'run_failed', {
-        message: error instanceof Error ? error.message : 'Unknown runtime failure',
+        message: friendlyMessage,
       })
       state.agentEvents.push(failedEvent)
 
@@ -2250,24 +2255,33 @@ ${initialPrompt.slice(0, 1000)}
       }
 
       const isPlanConfirmation = approval.originalArgs?.approvalType === 'plan_confirmation'
-      run.status = isPlanConfirmation
-        ? (decision === 'rejected' ? 'cancelled' : 'completed')
+      const isUserClarification = approval.originalArgs?.approvalType === 'user_clarification'
+      run.status = isUserClarification
+        ? 'running'
+        : isPlanConfirmation
+          ? (decision === 'rejected' ? 'cancelled' : 'completed')
+          : decision === 'rejected'
+            ? 'failed'
+            : 'running'
+      run.currentNode = isUserClarification
+        ? 'clarification_resolved'
         : decision === 'rejected'
-          ? 'failed'
-          : 'running'
-      run.currentNode = decision === 'rejected' ? 'approval_rejected' : 'approval_resolved'
+          ? 'approval_rejected'
+          : 'approval_resolved'
       run.updatedAt = nowIso()
-      if (decision === 'rejected' || isPlanConfirmation) {
+      if (!isUserClarification && (decision === 'rejected' || isPlanConfirmation)) {
         run.completedAt = run.updatedAt
       }
 
       const task = state.tasks.find(item => item.id === approval.taskId)
       if (task && task.lastRunId === run.id) {
-        task.status = isPlanConfirmation
-          ? (decision === 'rejected' ? 'cancelled' : 'completed')
-          : decision === 'rejected'
-            ? 'failed'
-            : 'running'
+        task.status = isUserClarification
+          ? 'running'
+          : isPlanConfirmation
+            ? (decision === 'rejected' ? 'cancelled' : 'completed')
+            : decision === 'rejected'
+              ? 'failed'
+              : 'running'
         task.updatedAt = run.updatedAt
         resolvedTask = { ...task }
       }
@@ -2276,31 +2290,35 @@ ${initialPrompt.slice(0, 1000)}
         approvalId,
         decision,
         editedArgs: editedArgs ?? null,
+        ...(isUserClarification ? { approvalType: 'user_clarification' } : {}),
       })
       state.agentEvents.push(resolvedEvent)
 
-      const primaryWorkspace = state.workspaces.find(w => w.id === task?.primaryWorkspaceId)
-      const workspaceName = primaryWorkspace ? primaryWorkspace.name : 'workspace'
+      // 反问澄清在原运行流内直接将结果回传给工具继续推理，无需额外插入提示消息打断时间线
+      if (!isUserClarification) {
+        const primaryWorkspace = state.workspaces.find(w => w.id === task?.primaryWorkspaceId)
+        const workspaceName = primaryWorkspace ? primaryWorkspace.name : 'workspace'
 
-      resolvedMessage = {
-        id: createId('message'),
-        taskId: approval.taskId,
-        runId: run.id,
-        role: 'assistant',
-        content: decision === 'rejected'
-          ? '已取消本次敏感操作，当前运行已停止。'
-          : decision === 'edited'
-            ? `已按修改后的参数恢复执行，目标工作区：[${workspaceName}]。`
-            : `已按原参数恢复执行，目标工作区：[${workspaceName}]。`,
-        createdAt: nowIso(),
+        resolvedMessage = {
+          id: createId('message'),
+          taskId: approval.taskId,
+          runId: run.id,
+          role: 'assistant',
+          content: decision === 'rejected'
+            ? '已取消本次敏感操作，当前运行已停止。'
+            : decision === 'edited'
+              ? `已按修改后的参数恢复执行，目标工作区：[${workspaceName}]。`
+              : `已按原参数恢复执行，目标工作区：[${workspaceName}]。`,
+          createdAt: nowIso(),
+        }
+        if (isPlanConfirmation) {
+          resolvedMessage.content = decision === 'rejected'
+            ? '已取消按该方案继续执行。'
+            : '方案已确认，接下来将进入 Craft 执行模式。'
+          resolvedMessage.metadata = { planApprovalResolved: true, decision }
+        }
+        state.messages.push(resolvedMessage)
       }
-      if (isPlanConfirmation) {
-        resolvedMessage.content = decision === 'rejected'
-          ? '已取消按该方案继续执行。'
-          : '方案已确认，接下来将进入 Craft 执行模式。'
-        resolvedMessage.metadata = { planApprovalResolved: true, decision }
-      }
-      state.messages.push(resolvedMessage)
       resolvedRun = { ...run }
     })
 
@@ -2338,6 +2356,7 @@ ${initialPrompt.slice(0, 1000)}
     let statusEvent: AgentEvent | null = null
     let terminalEvent: AgentEvent | null = null
     let persistedStreamMessages: Message[] = []
+    let cancelledApprovals: HumanApproval[] = []
 
     await this.mutate(state => {
       const run = state.agentRuns.find(item => item.id === runId)
@@ -2414,6 +2433,18 @@ ${initialPrompt.slice(0, 1000)}
           })
         }
         state.messages.push(...persistedStreamMessages)
+        // 取消运行时同步关闭未完成的反问澄清弹窗，避免界面继续挂起等待
+        for (const approval of state.approvals) {
+          if (
+            approval.runId === runId &&
+            approval.decision === 'pending' &&
+            approval.originalArgs?.approvalType === 'user_clarification'
+          ) {
+            approval.decision = 'cancelled'
+            approval.decidedAt = run.updatedAt
+            cancelledApprovals.push({ ...approval })
+          }
+        }
       }
 
       updatedRun = { ...run }
@@ -2428,6 +2459,9 @@ ${initialPrompt.slice(0, 1000)}
       this.discardPendingStreamEventPatches(runId)
       for (const streamMessage of persistedStreamMessages) {
         this.emitTaskRuntimePatch(taskId, { message: streamMessage })
+      }
+      for (const approval of cancelledApprovals) {
+        this.emitTaskRuntimePatch(taskId, { approval })
       }
       if (updatedTask) {
         this.emitTaskRuntimePatch(taskId, { task: updatedTask })
@@ -2453,7 +2487,7 @@ ${initialPrompt.slice(0, 1000)}
     return JSON.stringify(sanitizeModelConfigs(this.snapshot.modelConfigs), null, 2)
   }
 
-  /** 写入并覆盖模型配置 JSON，同时更新内存与 `~/.stclaw/models.json` */
+  /** 写入并覆盖模型配置 JSON，同时更新内存与 `~/.anybuddy/models.json` */
   async writeModelsConfig(content: string): Promise<void> {
     const parsed = JSON.parse(content) as ModelConfig[]
     if (!Array.isArray(parsed)) {
@@ -2477,7 +2511,7 @@ ${initialPrompt.slice(0, 1000)}
     }
   }
 
-  /** 保存 MCP 服务配置文本，并同步至 `~/.stclaw/mcp.json` */
+  /** 保存 MCP 服务配置文本，并同步至 `~/.anybuddy/mcp.json` */
   async writeMcpConfig(content: string): Promise<void> {
     JSON.parse(content)
     await this.mutate(state => {
@@ -2486,7 +2520,7 @@ ${initialPrompt.slice(0, 1000)}
     await this.syncConfigFilesFromState()
   }
 
-  /** 从磁盘文件 `~/.stclaw/mcp.json` 读取 MCP 配置内容 */
+  /** 从磁盘文件 `~/.anybuddy/mcp.json` 读取 MCP 配置内容 */
   private async readMcpConfigFromFile(): Promise<string> {
     const file = this.getMcpConfigFile()
     try {

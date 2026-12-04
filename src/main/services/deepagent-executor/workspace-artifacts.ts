@@ -10,7 +10,7 @@ import {
   isAllowedArtifactFile,
   isRuntimeEnvironmentDirectory,
 } from '../docker-sandbox-backend.js';
-import { STCLAW_DIRNAME, SYSTEM_SKILL_CACHE_DIRNAME } from './skill-paths.js';
+import { ANYBUDDY_DIRNAME, SYSTEM_SKILL_CACHE_DIRNAME } from './skill-paths.js';
 import type { DockerSandboxBackendInstance } from './types.js';
 
 /**
@@ -48,7 +48,7 @@ type SandboxOutputSyncResult = {
 };
 
 /** 沙箱向宿主机提交成果时使用的显式变更清单路径 */
-export const SANDBOX_FILE_CHANGE_MANIFEST = '/.stclaw-file-changes.json';
+export const SANDBOX_FILE_CHANGE_MANIFEST = '/.anybuddy-file-changes.json';
 
 const workspacePathLocks = new Map<string, Promise<void>>();
 
@@ -107,7 +107,7 @@ async function writeFileAtomically(filePath: string, content: Uint8Array): Promi
   await mkdir(path.dirname(filePath), { recursive: true });
   const temporaryPath = path.join(
     path.dirname(filePath),
-    `.${path.basename(filePath)}.stclaw-${randomUUID()}.tmp`,
+    `.${path.basename(filePath)}.anybuddy-${randomUUID()}.tmp`,
   );
   try {
     await writeFile(temporaryPath, content);
@@ -125,7 +125,7 @@ async function writeFileAtomically(filePath: string, content: Uint8Array): Promi
 
 export async function loadInitialWorkspaceFiles(rootDir: string, maxFiles = 2000, maxFileSize = 2 * 1024 * 1024): Promise<WorkspaceFileSnapshot> {
   const initialFiles: WorkspaceFileSnapshot = {};
-  const ignoredDirs = new Set(['node_modules', '.git', 'out', 'dist', '.vite', '.tmp-tests', 'userData', 'brain', STCLAW_DIRNAME, '.culclaw', SYSTEM_SKILL_CACHE_DIRNAME]);
+  const ignoredDirs = new Set(['node_modules', '.git', 'out', 'dist', '.vite', '.tmp-tests', 'userData', 'brain', ANYBUDDY_DIRNAME, '.culclaw', SYSTEM_SKILL_CACHE_DIRNAME]);
 
   async function walk(dir: string) {
     if (Object.keys(initialFiles).length >= maxFiles) return;
@@ -138,7 +138,7 @@ export async function loadInitialWorkspaceFiles(rootDir: string, maxFiles = 2000
           // 附件暂存目录虽为隐藏目录，但需要同步到 Docker 后端供 Agent 读取；运行时环境目录一律排除。
           if (
             ((!ignoredDirs.has(entry.name) && !isRuntimeEnvironmentDirectory(entry.name) && !entry.name.startsWith('.'))
-              || entry.name === '.stclaw-inputs')
+              || entry.name === '.anybuddy-inputs')
           ) {
             await walk(fullPath);
           }
@@ -147,7 +147,7 @@ export async function loadInitialWorkspaceFiles(rootDir: string, maxFiles = 2000
             const fileStat = await stat(fullPath);
             const relative = path.relative(rootDir, fullPath).replace(/\\/g, '/');
             // 上传附件允许达到应用的 50 MB 单文件上限，不能沿用普通工作区文件的 2 MB 限制。
-            const fileSizeLimit = relative.startsWith('.stclaw-inputs/')
+            const fileSizeLimit = relative.startsWith('.anybuddy-inputs/')
               ? 50 * 1024 * 1024
               : maxFileSize;
             if (fileStat.size <= fileSizeLimit) {
@@ -186,7 +186,7 @@ export async function captureLocalArtifactMetadataSnapshot(
   maxFiles = 3000,
 ): Promise<LocalArtifactMetadataSnapshot> {
   const metadataMap: LocalArtifactMetadataSnapshot = {};
-  const ignoredDirs = new Set(['node_modules', '.git', 'out', 'dist', '.vite', '.tmp-tests', 'userData', 'brain', STCLAW_DIRNAME, '.culclaw', SYSTEM_SKILL_CACHE_DIRNAME]);
+  const ignoredDirs = new Set(['node_modules', '.git', 'out', 'dist', '.vite', '.tmp-tests', 'userData', 'brain', ANYBUDDY_DIRNAME, '.culclaw', SYSTEM_SKILL_CACHE_DIRNAME]);
 
   async function walk(dir: string) {
     if (Object.keys(metadataMap).length >= maxFiles) return;
@@ -199,7 +199,7 @@ export async function captureLocalArtifactMetadataSnapshot(
           // 遇到运行时环境目录、隐藏目录直接跳过，绝不递归
           if (
             ((!ignoredDirs.has(entry.name) && !isRuntimeEnvironmentDirectory(entry.name) && !entry.name.startsWith('.'))
-              || entry.name === '.stclaw-inputs')
+              || entry.name === '.anybuddy-inputs')
           ) {
             await walk(fullPath);
           }

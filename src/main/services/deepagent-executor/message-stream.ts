@@ -22,6 +22,12 @@ export function normalizeMessageContent(content: unknown): string | null {
         return '';
       }
 
+      const blockType = 'type' in item && typeof item.type === 'string' ? item.type : '';
+      // 思考/推理块由 readChunkThinking 单独提取，避免混入正文文本
+      if (blockType === 'thinking' || blockType === 'reasoning') {
+        return '';
+      }
+
       if ('text' in item && typeof item.text === 'string') {
         return item.text;
       }
@@ -118,6 +124,61 @@ export function readChunkText(message: unknown): string {
 
   const content = normalizeMessageContent((message as { content?: unknown }).content);
   return content ?? '';
+}
+
+/**
+ * 从流式分块或完整消息中提取推理/思考增量文本
+ * 兼容 DeepSeek/Qwen 的 reasoning_content、OpenAI/Anthropic 风格的 thinking/reasoning content 块
+ */
+export function readChunkThinking(message: unknown): string {
+  if (!message || typeof message !== 'object') {
+    return '';
+  }
+
+  const record = message as Record<string, unknown>;
+  const additionalKwargs = (record.additional_kwargs && typeof record.additional_kwargs === 'object')
+    ? (record.additional_kwargs as Record<string, unknown>)
+    : undefined;
+  const responseMetadata = (record.response_metadata && typeof record.response_metadata === 'object')
+    ? (record.response_metadata as Record<string, unknown>)
+    : undefined;
+
+  const parts: string[] = [];
+  const candidates = [
+    additionalKwargs?.reasoning_content,
+    additionalKwargs?.reasoning,
+    responseMetadata?.reasoning_content,
+    responseMetadata?.reasoning,
+    record.reasoning_content,
+    record.reasoning,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.length > 0) {
+      parts.push(candidate);
+      break;
+    }
+  }
+
+  if (Array.isArray(record.content)) {
+    for (const item of record.content) {
+      if (!item || typeof item !== 'object') continue;
+      const block = item as Record<string, unknown>;
+      if (block.type === 'thinking' || block.type === 'reasoning') {
+        const blockText = typeof block.thinking === 'string'
+          ? block.thinking
+          : typeof block.reasoning === 'string'
+            ? block.reasoning
+            : typeof block.text === 'string'
+              ? block.text
+              : '';
+        if (blockText) {
+          parts.push(blockText);
+        }
+      }
+    }
+  }
+
+  return parts.join('');
 }
 
 /**

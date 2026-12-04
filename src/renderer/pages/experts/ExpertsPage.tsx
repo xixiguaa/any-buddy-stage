@@ -13,7 +13,7 @@ import {
   InfoCircleOutlined,
 } from '@ant-design/icons'
 import { useAppStore } from '../../stores/app-store.js'
-import { createStclawClients } from '../../api/clients.js'
+import { createAnybuddyClients } from '../../api/clients.js'
 import { rendererApi } from '../../api/bridge.js'
 import type { ExpertPreset, ExpertTeamPreset, LocalSkillItem } from '../../../shared/types.js'
 import { getExpertInitialPrompt } from '../../../shared/prompts/index.js'
@@ -78,8 +78,8 @@ export default function ExpertsPage() {
   const [viewingExpert, setViewingExpert] = useState<ExpertPreset | null>(null)
 
   const fetchSkills = () => {
-    // 创建 STclaw 客户端加载技能列表
-    const clients = createStclawClients(rendererApi)
+    // 创建 Anybuddy 客户端加载技能列表
+    const clients = createAnybuddyClients(rendererApi)
     void clients.config.listSkills().then(result => {
       if (result.ok) {
         setLocalSkills(result.data)
@@ -102,7 +102,7 @@ export default function ExpertsPage() {
   const handleStartTask = async (expert: ExpertPreset) => {
     if (singleExpertSourceTask) {
       try {
-        const clients = createStclawClients(rendererApi)
+        const clients = createAnybuddyClients(rendererApi)
         // 回到原任务后仍保持单专家语义，不能保留此前选择过的专家 ID。
         const updateResult = await clients.task.update(singleExpertSourceTask.taskId, {
           activeExpertId: expert.id,
@@ -431,7 +431,7 @@ export default function ExpertsPage() {
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
             <div>
               <div style={{ fontSize: '15px', fontWeight: 700, color: '#334155' }}>本地技能包</div>
-              <div style={{ fontSize: '12px', color: '#94a3b8', marginTop: 2 }}>技能来自本地 ~/.stclaw/skills 目录，目录名即为技能名，含 SKILL.md 才被识别。</div>
+              <div style={{ fontSize: '12px', color: '#94a3b8', marginTop: 2 }}>技能来自本地 ~/.anybuddy/skills 目录，目录名即为技能名，含 SKILL.md 才被识别。</div>
             </div>
             <Space>
               <Input

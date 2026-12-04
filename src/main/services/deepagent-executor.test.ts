@@ -185,7 +185,7 @@ test('技能缺少配置时正常结束运行，避免对话持续卡在执行�
 });
 
 test('single artifact host write failure does not block later exports', async (t) => {
-  const workspacePath = await mkdtemp(path.join(os.tmpdir(), 'stclaw-artifact-export-'));
+  const workspacePath = await mkdtemp(path.join(os.tmpdir(), 'anybuddy-artifact-export-'));
   t.after(async () => {
     await rm(workspacePath, { recursive: true, force: true });
   });
@@ -247,7 +247,7 @@ test('stripThinkingContent handles multiline and attributed think blocks', () =>
 });
 
 test('Docker 产物路径会映射为真实本地工作区路径', () => {
-  const workspacePath = path.join(os.tmpdir(), 'stclaw-workspace', '2026-08-11 16-56-15');
+  const workspacePath = path.join(os.tmpdir(), 'anybuddy-workspace', '2026-08-11 16-56-15');
   const localPath = path.join(path.resolve(workspacePath), 'deliverables', 'xxxx.docx');
 
   assert.equal(
@@ -265,7 +265,7 @@ test('Docker 产物路径会映射为真实本地工作区路径', () => {
 });
 
 test('文本中的 deliverables 相对产物路径会映射为真实本地工作区绝对路径', () => {
-  const workspacePath = path.join(os.tmpdir(), 'stclaw-workspace', '2026-08-11 16-56-15');
+  const workspacePath = path.join(os.tmpdir(), 'anybuddy-workspace', '2026-08-11 16-56-15');
   const expectedPath = path.join(path.resolve(workspacePath), 'deliverables', '武松打虎剧本.docx');
 
   // 测试普通文本中的相对路径
@@ -288,7 +288,7 @@ test('文本中的 deliverables 相对产物路径会映射为真实本地工作
 });
 
 test('文本中工作区根目录下的产物路径（如 /武松打虎剧本.docx 或 ./武松打虎剧本.docx）会映射为真实本地工作区绝对路径', () => {
-  const workspacePath = path.join(os.tmpdir(), 'stclaw-workspace', '2026-08-11 16-56-15');
+  const workspacePath = path.join(os.tmpdir(), 'anybuddy-workspace', '2026-08-11 16-56-15');
   const expectedPath = path.join(path.resolve(workspacePath), '武松打虎剧本.docx');
 
   assert.equal(
@@ -302,7 +302,7 @@ test('文本中工作区根目录下的产物路径（如 /武松打虎剧本.do
 });
 
 test('未实际同步到宿主机的产物路径会被正确校准标记，不虚报已保存到外部目录', () => {
-  const workspacePath = path.join(os.tmpdir(), 'stclaw-workspace', '2026-08-11 16-56-15');
+  const workspacePath = path.join(os.tmpdir(), 'anybuddy-workspace', '2026-08-11 16-56-15');
   const exportedFile = path.join(path.resolve(workspacePath), 'deliverables', 'exported.docx');
   const unexportedFile = path.join(path.resolve(workspacePath), 'deliverables', 'missing.md');
 
@@ -316,7 +316,7 @@ test('未实际同步到宿主机的产物路径会被正确校准标记，不�
 });
 
 test('第二次改写同路径产物时，按容器执行前快照同步到主机工作区', async (t) => {
-  const workspacePath = await mkdtemp(path.join(os.tmpdir(), 'stclaw-artifact-sync-'));
+  const workspacePath = await mkdtemp(path.join(os.tmpdir(), 'anybuddy-artifact-sync-'));
   t.after(async () => {
     await rm(workspacePath, { recursive: true, force: true });
   });
@@ -349,7 +349,7 @@ test('第二次改写同路径产物时，按容器执行前快照同步到主�
 });
 
 test('Docker 沙箱按显式清单改名产物时删除工作区中的原文件及其关联记录', async (t) => {
-  const workspacePath = await mkdtemp(path.join(os.tmpdir(), 'stclaw-artifact-rename-'));
+  const workspacePath = await mkdtemp(path.join(os.tmpdir(), 'anybuddy-artifact-rename-'));
   t.after(async () => {
     await rm(workspacePath, { recursive: true, force: true });
   });
@@ -364,7 +364,7 @@ test('Docker 沙箱按显式清单改名产物时删除工作区中的原文件�
     },
     async downloadFiles() {
       return [{
-        path: '/.stclaw-file-changes.json',
+        path: '/.anybuddy-file-changes.json',
         content: encode('{"changes":[{"type":"rename","sourcePath":"初稿.docx","targetPath":"终稿.docx"}]}'),
         error: null,
       }];
@@ -393,7 +393,7 @@ test('Docker 沙箱按显式清单改名产物时删除工作区中的原文件�
 });
 
 test('宿主机文件在 Docker 运行期间被修改时不删除原文件', async (t) => {
-  const workspacePath = await mkdtemp(path.join(os.tmpdir(), 'stclaw-artifact-delete-conflict-'));
+  const workspacePath = await mkdtemp(path.join(os.tmpdir(), 'anybuddy-artifact-delete-conflict-'));
   t.after(async () => {
     await rm(workspacePath, { recursive: true, force: true });
   });
@@ -480,7 +480,7 @@ test('requiresFileWrite 准确识别文件生成意图与排除 Plan 确认/纯�
 });
 
 test('captureLocalArtifactMetadataSnapshot 仅索引成果白名单且跳过代码与运行时环境目录', async () => {
-  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'stclaw-artifact-test-'));
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'anybuddy-artifact-test-'));
   try {
     // 创建成果文件
     await mkdir(path.join(tempDir, 'deliverables'), { recursive: true });
@@ -596,7 +596,7 @@ test('inspectInstalledNodePackages 与 inspectInstalledPythonPackages 正确识�
 });
 
 test('resolveGlobalNodeModulesPath 优先从已有 nodePath 推导目录', async () => {
-  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'stclaw-node-test-'));
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'anybuddy-node-test-'));
   try {
     const fakeNodeExe = path.join(tempDir, 'node.exe');
     const fakeModules = path.join(tempDir, 'node_modules');

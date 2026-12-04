@@ -1,3 +1,4 @@
+import type { ClarificationAnswer, ClarificationQuestion, UserClarificationPayload } from '../../shared/types.js'
 import type { AppService } from './app-service.js'
 import type { AgentToolCall, ToolDefinition, ToolExecutionContext, ToolExecutionResult } from './agent-runtime-types.js'
 import { z } from 'zod'
@@ -298,6 +299,94 @@ async function extractViaTavily(
   }
 }
 
+/** 判断选项文案是否属于模型多余生成的"其他/自定义"占位项 */
+function isCustomLikeOptionLabel(label: string) {
+  const normalized = label.trim().toLowerCase()
+  return /^(其他|其它|自定义|other|custom)(\s*[（(].*[)）])?$/.test(normalized)
+}
+
+/** 规范化反问弹窗的问题列表，补齐 ID 并过滤重复的"其他"选项 */
+function normalizeClarificationQuestions(rawQuestions: unknown): ClarificationQuestion[] {
+  if (!Array.isArray(rawQuestions)) {
+    return []
+  }
+
+  return rawQuestions
+    .map((item, index): ClarificationQuestion | null => {
+      if (!item || typeof item !== 'object') {
+        return null
+      }
+      const record = item as Record<string, unknown>
+      const question = typeof record.question === 'string' ? record.question.trim() : ''
+      if (!question) {
+        return null
+      }
+      const allowCustom = record.allowCustom !== false
+      const multiSelect = Boolean(record.multiSelect)
+      const customPlaceholder = typeof record.customPlaceholder === 'string' && record.customPlaceholder.trim()
+        ? record.customPlaceholder.trim()
+        : undefined
+      const rawOptions = Array.isArray(record.options) ? record.options : []
+      const options = rawOptions
+        .map((opt, optIndex) => {
+          if (typeof opt === 'string') {
+            const label = opt.trim()
+            return label ? { id: `opt_${optIndex + 1}`, label } : null
+          }
+          if (!opt || typeof opt !== 'object') {
+            return null
+          }
+          const optRecord = opt as Record<string, unknown>
+          const label = typeof optRecord.label === 'string' ? optRecord.label.trim() : ''
+          if (!label) {
+            return null
+          }
+          const description = typeof optRecord.description === 'string' && optRecord.description.trim()
+            ? optRecord.description.trim()
+            : undefined
+          const id = typeof optRecord.id === 'string' && optRecord.id.trim()
+            ? optRecord.id.trim()
+            : `opt_${optIndex + 1}`
+          return { id, label, ...(description ? { description } : {}) }
+        })
+        .filter((opt): opt is NonNullable<typeof opt> => Boolean(opt))
+        // 前端在 allowCustom !== false 时会自动追加最后一个字母（如 D）的自填项，避免出现重复的"其他"
+        .filter(opt => !(allowCustom && isCustomLikeOptionLabel(opt.label)))
+
+      const id = typeof record.id === 'string' && record.id.trim()
+        ? record.id.trim()
+        : `q${index + 1}`
+
+      return {
+        id,
+        question,
+        multiSelect,
+        allowCustom,
+        ...(customPlaceholder ? { customPlaceholder } : {}),
+        options,
+      }
+    })
+    .filter((item): item is ClarificationQuestion => Boolean(item))
+}
+
+/** 将用户提交的多题回答整理为 LLM 易读的中文上下文摘要 */
+function formatClarificationSummary(questions: ClarificationQuestion[], answers: ClarificationAnswer[]) {
+  const answerById = new Map(answers.map(item => [item.questionId, item]))
+  const lines = questions.map((question, index) => {
+    const answer = answerById.get(question.id)
+    const parts: string[] = []
+    if (answer?.selectedOptions?.length) {
+      parts.push(answer.selectedOptions.join('、'))
+    }
+    if (answer?.customText?.trim()) {
+      parts.push(`自定义补充：${answer.customText.trim()}`)
+    }
+    const answerText = parts.length > 0 ? parts.join('；') : '未填写'
+    return `${index + 1}. ${question.question}\n   用户选择/补充：${answerText}`
+  })
+  return `用户已补充以下关键信息，请基于这些明确选择继续回答或执行任务：\n${lines.join('\n')}`
+}
+
 /**
  * 项目扩展工具注册与管理服务 (ToolRegistryService)
  * 
@@ -305,6 +394,7 @@ async function extractViaTavily(
  * 1. 注册并维护除 DeepAgents 内置工具（文件系统/Shell）之外的项目拓展工具白名单。
  * 2. 提供 `web_search` 联网搜索工具（基于 Tavily AI Search API）。
  * 3. 提供 `read_web_page` 单网页精读抓取工具（基于 Tavily AI Extract API）。
+ * 4. 提供 `ask_user_question` 澄清反问工具（在需求模糊时挂起并弹窗收集用户选择或自定义补充）。
  */
 export class ToolRegistryService {
   private readonly tools = new Map<ToolDefinition['name'], ToolDefinition>()
@@ -419,6 +509,93 @@ export class ToolRegistryService {
 
         // 3. 发起 Tavily Extract 抓取请求
         return extractViaTavily(tavilyApiKey, rawUrl)
+      },
+    })
+
+    // 3. 注册 ask_user_question 模糊问题反问补充工具（挂起等待用户在消息内联卡片确认选择或自填）
+    this.register({
+      name: 'ask_user_question',
+      description: 'Ask concise clarification questions via an inline reply card whenever the user request is ambiguous, has conflicting/unclear points, or lacks critical context. Provide clear preset options for each question; the UI automatically displays a custom free-text input row below options, so do NOT include "Other/其他" manually in options unless custom input is disabled. Blocks until the user submits or skips, then returns their answers so you can continue answering in the same turn.',
+      inputSchema: z.object({
+        title: z.string().trim().min(1).optional().describe('Short card title in Chinese, e.g. "任务确认" or "需要补充信息".'),
+        description: z.string().trim().min(1).optional().describe('Brief explanation telling the user why these details help.'),
+        questions: z.array(
+          z.object({
+            id: z.string().trim().min(1).optional().describe('Unique question identifier, e.g. "q1".'),
+            question: z.string().trim().min(1).describe('Clear question text to show the user.'),
+            multiSelect: z.boolean().optional().describe('Allow selecting multiple options. Defaults to false.'),
+            allowCustom: z.boolean().optional().describe('Whether to show the custom free-text input row (default true).'),
+            customPlaceholder: z.string().trim().optional().describe('Placeholder for the custom answer input.'),
+            options: z.array(
+              z.union([
+                z.string().trim().min(1),
+                z.object({
+                  id: z.string().trim().min(1).optional(),
+                  label: z.string().trim().min(1).describe('Concise option label.'),
+                  description: z.string().trim().optional().describe('Optional short helper description for this option.'),
+                }),
+              ]),
+            ).describe('Recommended preset options.'),
+          }),
+        ).describe('Clarification questions for the user.'),
+      }).loose(),
+      requiresApproval: false,
+      execute: async (context: ToolExecutionContext, args) => {
+        if (!context.requestUserClarification) {
+          return {
+            summary: '当前运行环境暂不支持交互式弹窗提问，请结合已有上下文做合理假设并直接回答。',
+            data: {
+              supported: false,
+              skipped: true,
+            },
+          }
+        }
+
+        const questions = normalizeClarificationQuestions(args.questions)
+        if (questions.length === 0) {
+          return {
+            summary: '反问参数中缺少有效问题，请直接基于现有信息作答或重新传入合法问题列表。',
+            data: {
+              invalid: true,
+              skipped: true,
+            },
+          }
+        }
+
+        const payload: UserClarificationPayload = {
+          approvalType: 'user_clarification',
+          title: typeof args.title === 'string' && args.title.trim() ? args.title.trim() : '需要补充一些信息',
+          ...(typeof args.description === 'string' && args.description.trim()
+            ? { description: args.description.trim() }
+            : {}),
+          questions,
+        }
+
+        console.info('[ask_user_question] 触发反问澄清', {
+          taskId: context.task.id,
+          runId: context.run.id,
+          questionCount: questions.length,
+        })
+
+        const result = await context.requestUserClarification(payload)
+        if (result.skipped || result.decision === 'rejected') {
+          return {
+            summary: '用户选择了“跳过，直接回答”。请不要再次弹窗追问相同问题，而是基于常见场景给出清晰假设并直接完成回答。',
+            data: {
+              skipped: true,
+              answers: [],
+            },
+          }
+        }
+
+        const answers = result.answers ?? []
+        return {
+          summary: formatClarificationSummary(questions, answers),
+          data: {
+            skipped: false,
+            answers,
+          },
+        }
       },
     })
   }

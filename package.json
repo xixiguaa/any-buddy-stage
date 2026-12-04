@@ -1,5 +1,5 @@
 {
-  "name": "stclaw",
+  "name": "anybuddy",
   "description": "Desktop AI assistant application.",
   "author": {
     "name": "ymx"
@@ -27,17 +27,18 @@
     "better-sqlite3": "^12.11.1",
     "deepagents": "^1.10.5",
     "docx-preview": "^0.4.0",
+    "electron-log": "^5.4.4",
     "langchain": "^1.5.2",
     "lucide-react": "^0.542.0",
     "openai": "^6.45.0",
     "pdfjs-dist": "^6.1.200",
+    "pptx-viewer": "^0.2.2",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-markdown": "^10.1.0",
     "react-router": "7.18.1",
     "react-router-dom": "^7.18.1",
     "remark-gfm": "^4.0.1",
-    "pptx-viewer": "^0.2.2",
     "xlsx": "^0.18.5",
     "zod": "^4.4.3",
     "zustand": "^5.0.8"

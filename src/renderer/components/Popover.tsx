@@ -14,8 +14,8 @@ export interface PopoverProps {
   onOpenChange?: (open: boolean) => void
   /** 弹出位置定位，默认为 'topLeft' */
   placement?: 'bottomLeft' | 'bottomRight' | 'topLeft' | 'topRight' | 'rightTop' | 'leftTop'
-  /** 触发交互方式：'click' 点击触发 或 'hover' 悬停触发，默认为 'click' */
-  trigger?: 'click' | 'hover'
+  /** 触发交互方式：'click' 点击触发、'hover' 悬停触发 或 'manual' 受控手动触发，默认为 'click' */
+  trigger?: 'click' | 'hover' | 'manual'
   /** 自定义弹出层面板宽度 */
   width?: number | string
   /** 自定义外层容器样式 */
@@ -85,9 +85,9 @@ export default function Popover({
     }
   }, [isOpen])
 
-  // 监听外部点击自动关闭 Popover
+  // 监听外部点击自动关闭 Popover（manual 模式同样支持外部点击关闭）
   useEffect(() => {
-    if (!isOpen || trigger !== 'click') return
+    if (!isOpen || (trigger !== 'click' && trigger !== 'manual')) return
 
     const handleOutsideClick = (event: MouseEvent) => {
       const target = event.target as Node

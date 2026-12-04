@@ -73,9 +73,9 @@ anybuddy 将 Agent 的工作方式与能力边界分开配置，避免将产品�
 - **全局依赖自动映射**：自动探测全局已安装的常用依赖（如 Node.js 的 `docx`、`pptxgenjs`；Python 的 `python-docx`、`openpyxl` 等），并将全局模块路径注入 `NODE_PATH`。Agent 开启新任务或新对话时将直接复用现有包，无需反复安装或声称“正在下载”。
 - **环境缺失全局补全**：若系统全局缺失 Python 或 Node.js，执行器会尝试调用系统包管理器（如 winget）全局安装并供后续所有任务复用，避免在各个任务工作区重复配置或创建虚拟环境。
 
-### stclaw.ini 配置
+### anybuddy.ini 配置
 
-桌面应用启动时会读取 `stclaw.ini`（或 `culclaw.ini`）：开发环境读取项目根目录，打包后读取应用 `.exe` 同级目录。可参考 `culclaw.ini.example` 配置 `[docker]`；INI 中的本地 Docker 配置优先于同名 `SANDBOX_DOCKER_*` 环境变量。
+桌面应用启动时会读取 `anybuddy.ini`（或 `culclaw.ini`）：开发环境读取项目根目录，打包后读取应用 `.exe` 同级目录。可参考 `culclaw.ini.example` 配置 `[docker]`；INI 中的本地 Docker 配置优先于同名 `SANDBOX_DOCKER_*` 环境变量。
 ### 安装依赖
 
 ```bash

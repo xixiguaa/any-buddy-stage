@@ -204,7 +204,7 @@ export default function DocxViewer({ file, filePath, fileName }: DocxViewerProps
 
   return (
     <div
-      className="stclaw-docx-viewer"
+      className="anybuddy-docx-viewer"
       style={{
         display: 'flex',
         flexDirection: 'column',
@@ -218,7 +218,7 @@ export default function DocxViewer({ file, filePath, fileName }: DocxViewerProps
     >
       {/* 嵌入样式覆盖 docx-preview 默认样式 */}
       <style>{`
-        .stclaw-docx-viewer .docx-wrapper {
+        .anybuddy-docx-viewer .docx-wrapper {
           background: transparent !important;
           padding: 16px 0 32px 0 !important;
           display: flex !important;
@@ -229,7 +229,7 @@ export default function DocxViewer({ file, filePath, fileName }: DocxViewerProps
           box-sizing: border-box !important;
           margin: 0 auto !important;
         }
-        .stclaw-docx-viewer .docx-wrapper > section.docx {
+        .anybuddy-docx-viewer .docx-wrapper > section.docx {
           background: #ffffff !important;
           box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08), 0 1px 4px rgba(0, 0, 0, 0.04) !important;
           margin-bottom: 24px !important;

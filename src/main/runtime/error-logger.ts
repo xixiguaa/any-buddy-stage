@@ -58,14 +58,18 @@ export function logProcessError(context: ErrorContext, value: unknown) {
   const locationText = location
     ? `${location.file}:${location.line}:${location.column}`
     : 'unresolved'
+  // 错误分隔线，提升终端中异常堆栈的视觉辨识度
+  const divider = '─'.repeat(60)
 
   console.error(
     [
+      divider,
       `[Error][${context.scope}] ${error.name}: ${error.message}`,
       `[Location] ${locationText}`,
       location?.frame ? `[Frame] ${location.frame}` : '',
       error.stack ? `[Stack]\n${error.stack}` : '',
       formatDetail(context.detail),
+      divider,
     ].filter(Boolean).join('\n'),
   )
 }
@@ -108,7 +112,8 @@ export function installGlobalErrorHandlers() {
   })
 
   process.on('warning', warning => {
-    logProcessError({ scope: 'process-warning' }, warning)
+    // 进程警告使用 WARN 级别输出，避免与红色 ERROR 混淆
+    console.warn(`[Warning][process-warning] ${warning.name}: ${warning.message}`, warning.stack ?? '')
   })
 
   app.on('child-process-gone', (_event, details) => {

@@ -44,7 +44,7 @@ export function installWorkspaceRuntimeProvisioningGuard<TResult extends Command
     const blockReason = getWorkspaceRuntimeProvisioningBlockReason(command);
     if (blockReason) {
       return {
-        output: `[STclaw] ${blockReason}`,
+        output: `[Anybuddy] ${blockReason}`,
         exitCode: 1,
         truncated: false,
       } as TResult;

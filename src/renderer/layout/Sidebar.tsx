@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ModelApiMode, TaskSummary, WorkspaceSummary } from '../../shared/types.js'
+import { APP_NAME } from '../../shared/constants.js'
 import { NavLink, useNavigate, useLocation } from 'react-router-dom'
 import { Layout, Button, Badge, Modal, Input, Popover, Avatar, Dropdown, Space, Tag, Tooltip, Switch, Divider, Form, Card } from 'antd'
 import {
@@ -21,7 +22,7 @@ import {
 import { Sparkles, Award, MoreHorizontal, MessageCirclePlus } from 'lucide-react'
 import logoImg from '../assets/img/logo.png'
 import { useAppStore } from '../stores/app-store.js'
-import { createStclawClients } from '../api/clients.js'
+import { createAnybuddyClients } from '../api/clients.js'
 import { rendererApi } from '../api/bridge.js'
 import CustomPopover from '../components/Popover.js'
 
@@ -136,13 +137,13 @@ function getWorkspaceEffectiveDate(workspace: WorkspaceSummary): Date | null {
 }
 
 // 缓存键：记录已加载完成但尚未点击查看的任务 ID 列表（持久化小绿点状态）
-const STORAGE_KEY_UNVIEWED_TASKS = 'stclaw:unviewed_completed_task_ids'
+const STORAGE_KEY_UNVIEWED_TASKS = 'anybuddy:unviewed_completed_task_ids'
 
 // 读取未查看的小绿点任务 ID 集合
 function getUnviewedTaskIds(): Set<string> {
   try {
     // 清理早期版本的旧缓存键，防止旧数据污染
-    localStorage.removeItem('stclaw:viewed_task_completions')
+    localStorage.removeItem('anybuddy:viewed_task_completions')
     const raw = localStorage.getItem(STORAGE_KEY_UNVIEWED_TASKS)
     return raw ? new Set(JSON.parse(raw)) : new Set()
   } catch {
@@ -380,7 +381,7 @@ export default function Sidebar() {
       return
     }
 
-    const clients = createStclawClients(rendererApi)
+    const clients = createAnybuddyClients(rendererApi)
     const result = await clients.workspace.openFolder(task.primaryWorkspaceId)
     if (!result.ok) {
       Modal.error({
@@ -611,7 +612,7 @@ export default function Sidebar() {
                 {/* 使用项目 logo 图片：长宽按原始比例 100% 自适应展示，避免拉伸变形 */}
                 <img
                   src={logoImg}
-                  alt="logo"
+                  alt={APP_NAME}
                   style={{
                     height: '40px',
                     width: 'auto',
@@ -631,7 +632,8 @@ export default function Sidebar() {
                     lineHeight: 1,
                   }}
                 >
-                  STclaw
+                  {/* 使用全局应用品牌名 anybuddy */}
+                  {APP_NAME}
                 </span>
               </div>
               <Space size={2}>
@@ -918,7 +920,7 @@ export default function Sidebar() {
                                             e.stopPropagation()
                                             setActiveWorkspacePopoverId(null)
                                             // 打开本地文件夹
-                                            const clients = createStclawClients(rendererApi)
+                                            const clients = createAnybuddyClients(rendererApi)
                                             const res = await clients.workspace.openFolder(workspace.id)
                                             if (!res.ok) {
                                               Modal.error({
@@ -948,7 +950,7 @@ export default function Sidebar() {
                                               okText: '确认',
                                               cancelText: '取消',
                                               onOk: async () => {
-                                                const clients = createStclawClients(rendererApi)
+                                                const clients = createAnybuddyClients(rendererApi)
                                                 await clients.workspace.remove(workspace.id)
                                                 const refreshed = await clients.workspace.list()
                                                 if (refreshed.ok) {
@@ -1330,7 +1332,7 @@ export default function Sidebar() {
               <div>
                 <h2 style={{ fontSize: '18px', fontWeight: 700, color: '#0f172a', marginBottom: '6px' }}>自定义模型</h2>
                 <div style={{ fontSize: '12px', color: '#94a3b8', marginBottom: '20px' }}>
-                  本地配置文件保存路径：<code>%USERPROFILE%\.stclaw\models.json</code>
+                  本地配置文件保存路径：<code>%USERPROFILE%\.anybuddy\models.json</code>
                 </div>
 
                 <div style={{ marginBottom: '24px' }}>
